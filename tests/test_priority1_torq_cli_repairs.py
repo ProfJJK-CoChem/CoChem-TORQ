@@ -2,17 +2,22 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from cochem_torq import cli
 
 
 def test_cli_doctor_defaults_to_local_validation_outside_github_actions(
-    monkeypatch, capsys
+    capsys,
 ) -> None:
     """FRIC-05: Outside GITHUB_ACTIONS=true, `cochem-torq doctor` checks local_validation without blocking on gh CLI."""
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    rc = cli.main(["doctor"])
+    previous = os.environ.pop("GITHUB_ACTIONS", None)
+    try:
+        rc = cli.main(["doctor"])
+    finally:
+        if previous is not None:
+            os.environ["GITHUB_ACTIONS"] = previous
     out = json.loads(capsys.readouterr().out)
     assert out["execution"] == "local_validation"
     assert not any("GitHub CLI" in r for r in out["blocking_reasons"])
