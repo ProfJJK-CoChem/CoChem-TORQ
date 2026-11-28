@@ -202,7 +202,9 @@ def _parser() -> argparse.ArgumentParser:
     torsional.add_argument(
         "--angles",
         default=None,
-        help="Comma-separated dihedral target angles in degrees (default 0..180 step 15)",
+        help=(
+            "Comma-separated dihedral target angles in degrees (default 0..180 step 15)"
+        ),
     )
     torsional.add_argument("--method", default="rhf")
     torsional.add_argument("--basis", default="6-31g*")
