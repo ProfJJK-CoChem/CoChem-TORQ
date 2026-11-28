@@ -185,9 +185,38 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument(
         "--execution",
         choices=["github_actions", "local_validation"],
-        default="github_actions",
+        default=(
+            "github_actions"
+            if os.environ.get("GITHUB_ACTIONS") == "true"
+            else "local_validation"
+        ),
     )
     doctor.add_argument("--check-github", action="store_true")
+    torsional = commands.add_parser(
+        "torsional-scan",
+        help="Run a genuine PySCF + geomeTRIC relaxed 1D torsional PES scan",
+    )
+    torsional.add_argument("--molecule-id", default=None)
+    torsional.add_argument("--xyz", type=Path, default=None)
+    torsional.add_argument("--dihedral", type=int, nargs=4, default=None)
+    torsional.add_argument(
+        "--angles",
+        default=None,
+        help="Comma-separated dihedral target angles in degrees (default 0..180 step 15)",
+    )
+    torsional.add_argument("--method", default="rhf")
+    torsional.add_argument("--basis", default="6-31g*")
+    torsional.add_argument("--charge", type=int, default=0)
+    torsional.add_argument("--multiplicity", type=int, default=1)
+    torsional.add_argument("--output", type=Path, default=None)
+    parse_vpt2 = commands.add_parser(
+        "parse-vpt2",
+        help="Parse ORCA 6.1.1 rotational constants and VPT2 Delta B_vib shifts",
+    )
+    parse_vpt2.add_argument("orca_out", type=Path)
+    parse_vpt2.add_argument("--output", type=Path, default=None)
+    parse_vpt2.add_argument("--handoff-dir", type=Path, default=None)
+    parse_vpt2.add_argument("--molecule-id", default=None)
     plan = commands.add_parser(
         "plan", help="Review a request-bound immutable plan and explicit cost ceiling"
     )
@@ -649,6 +678,69 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             emit(report)
             return 3 if report["status"] == "blocked" else 0
+        elif arguments.command == "torsional-scan":
+            from .chem490_vpt2_bridge import run_relaxed_1d_torsional_scan
+
+            xyz_text: str | None = None
+            molecule_id: str = arguments.molecule_id or "H2O2"
+            if arguments.xyz is not None:
+                xyz_text = arguments.xyz.read_text(encoding="utf-8")
+                if arguments.molecule_id is None:
+                    molecule_id = arguments.xyz.stem
+            dihedral_tuple: tuple[int, int, int, int] | None = None
+            if arguments.dihedral is not None:
+                d_vals = arguments.dihedral
+                dihedral_tuple = (
+                    int(d_vals[0]),
+                    int(d_vals[1]),
+                    int(d_vals[2]),
+                    int(d_vals[3]),
+                )
+            angles_arg: tuple[float, ...]
+            if arguments.angles:
+                angles_arg = tuple(
+                    float(tok.strip())
+                    for tok in str(arguments.angles).split(",")
+                    if tok.strip()
+                )
+            else:
+                angles_arg = tuple(float(a) for a in range(0, 181, 15))
+            scan_receipt = run_relaxed_1d_torsional_scan(
+                molecule_id=molecule_id,
+                dihedral_angles_deg=angles_arg,
+                method=str(arguments.method),
+                basis=str(arguments.basis),
+                charge=int(arguments.charge),
+                multiplicity=int(arguments.multiplicity),
+                xyz_text=xyz_text,
+                dihedral_indices=dihedral_tuple,
+                output_json=arguments.output,
+            )
+            emit(scan_receipt.model_dump(mode="json"), status="complete")
+        elif arguments.command == "parse-vpt2":
+            from .chem490_vpt2_bridge import (
+                export_spyfy_geom_handoff,
+                parse_orca_vpt2_rotational_constants,
+            )
+
+            vpt2_record = parse_orca_vpt2_rotational_constants(arguments.orca_out)
+            vpt2_payload: dict[str, Any] = vpt2_record.model_dump(mode="json")
+            if arguments.handoff_dir is not None:
+                mol_id = arguments.molecule_id or arguments.orca_out.stem
+                packet, packet_path = export_spyfy_geom_handoff(
+                    vpt2_record, arguments.handoff_dir, molecule_id=mol_id
+                )
+                vpt2_payload["handoff_packet_path"] = str(packet_path)
+                vpt2_payload["handoff_packet"] = packet.model_dump(mode="json")
+            if arguments.output is not None:
+                out_path = arguments.output.expanduser().resolve()
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(
+                    json.dumps(vpt2_payload, indent=2, sort_keys=True, allow_nan=False)
+                    + "\n",
+                    encoding="utf-8",
+                )
+            emit(vpt2_payload, status="complete")
         elif arguments.command == "plan":
             from .service import plan_request
 
