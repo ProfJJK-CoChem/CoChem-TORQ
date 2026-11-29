@@ -203,7 +203,7 @@ jobs:
             tests/test_goal_execution_integrity.py \
             tests/test_publication_integrity.py tests/test_capability_restart_integrity.py \
             tests/test_repository_regression_evidence.py tests/test_pickett_backend.py tests/test_pickett_provisioning.py \
-            tests/test_advanced_scientific_results.py tests/torq/test_counterpoise_frozen_monomer.py; then
+            tests/test_advanced_scientific_results.py tests/torq/test_counterpoise_frozen_monomer.py tests/test_clean_wheel_execute_shadow.py; then
             python ci_tools/require_no_skips.py "$RUNNER_TEMP/torq-native-tests-report.xml"
           else
             torq_command_status=$?
