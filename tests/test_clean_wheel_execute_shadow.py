@@ -1,4 +1,4 @@
-"""Zero-mock regression test: clean-wheel cochem-torq execute under CWD cochem/ shadowing."""
+"""Zero-mock test: clean-wheel cochem-torq execute under CWD cochem/ shadowing."""
 
 from __future__ import annotations
 
@@ -124,9 +124,15 @@ def test_cochem_torq_execute_isolated_under_cwd_cochem_shadowing(
         cwd=shadow_cwd,
         timeout=180,
     )
+    diag = ""
+    if proc.returncode != 0:
+        for cand in (out_dir / "result.json", out_dir / "worker.log"):
+            if cand.is_file():
+                body = cand.read_text(encoding="utf-8", errors="replace")[:2000]
+                diag += f"\n--- {cand.name} ---\n{body}"
     assert proc.returncode == 0, (
         f"cochem-torq execute failed (rc={proc.returncode}):\n"
-        f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}{diag}"
     )
 
     result_path = out_dir / "result.json"

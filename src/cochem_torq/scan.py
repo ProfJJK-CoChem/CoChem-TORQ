@@ -1512,16 +1512,18 @@ class ApprovedScanExecutor:
                     host_receipt["revision"],
                     acquired_host.lease_token,
                 )
+                staging_abs = staging.resolve()
                 process = subprocess.Popen(
                     [
                         sys.executable,
                         "-m",
                         "cochem_torq.scan",
                         "_native_worker",
-                        str(staging / "backend-request.json"),
-                        str(staging / "native"),
-                        str(staging / "dispatch-permit.json"),
+                        str(staging_abs / "backend-request.json"),
+                        str(staging_abs / "native"),
+                        str(staging_abs / "dispatch-permit.json"),
                     ],
+                    cwd=str(staging_abs),
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
