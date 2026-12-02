@@ -1039,6 +1039,79 @@ def _points_from_raw(
     return tuple(points), min_energy, min_point
 
 
+def _format_geometric_dihedral_constraint(
+    dihedral_idx: tuple[int, int, int, int],
+    target_deg: float,
+    *,
+    atom_count: int | None = None,
+) -> str:
+    """Format a 1-based geomeTRIC ``$set dihedral`` constraint from 0-based indices."""
+    if len(dihedral_idx) != 4 or any(
+        isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in dihedral_idx
+    ):
+        raise ValueError(
+            "dihedral_idx must contain 4 non-negative 0-based integer atom indices."
+        )
+    if len(set(dihedral_idx)) != 4:
+        raise ValueError(
+            f"dihedral_idx must contain 4 distinct atom indices; got {dihedral_idx!r}."
+        )
+    if atom_count is not None and any(i >= atom_count for i in dihedral_idx):
+        raise ValueError(
+            f"dihedral_idx {dihedral_idx!r} exceeds atom_count={atom_count}."
+        )
+    if isinstance(target_deg, bool) or not math.isfinite(float(target_deg)):
+        raise ValueError(f"target_deg must be finite; got {target_deg!r}.")
+    i1, j1, k1, m1 = (idx + 1 for idx in dihedral_idx)
+    return f"$set\ndihedral {i1} {j1} {k1} {m1} {float(target_deg):.6f}\n"
+
+
+def _periodic_dihedral_error_deg(
+    achieved_deg: float,
+    target_deg: float,
+    *,
+    allow_mirror: bool = True,
+) -> float:
+    """Compute minimal periodic dihedral angular error in degrees in [0, 180]."""
+    if not (math.isfinite(achieved_deg) and math.isfinite(target_deg)):
+        raise ValueError("Dihedral angles must be finite.")
+    delta = abs(achieved_deg - target_deg) % 360.0
+    error = min(delta, 360.0 - delta)
+    if allow_mirror:
+        mirror_delta = abs(achieved_deg + target_deg) % 360.0
+        error = min(error, min(mirror_delta, 360.0 - mirror_delta))
+    return float(error)
+
+
+def _check_dihedral_constraint_deviation(
+    achieved_deg: float,
+    target_deg: float,
+    *,
+    max_error_deg: float = 1.0,
+    pass_label: str = "fwd",
+    allow_mirror: bool = True,
+) -> float:
+    """Fail closed if the achieved dihedral deviates beyond max_error_deg."""
+    if (
+        isinstance(max_error_deg, bool)
+        or not math.isfinite(max_error_deg)
+        or max_error_deg <= 0.0
+    ):
+        raise ValueError("max_error_deg must be finite and positive.")
+    error_deg = _periodic_dihedral_error_deg(
+        achieved_deg,
+        target_deg,
+        allow_mirror=allow_mirror,
+    )
+    if error_deg > max_error_deg:
+        raise RuntimeError(
+            f"Constrained dihedral deviated by {error_deg:.4f} deg > "
+            f"{max_error_deg:.4f} deg (target={target_deg:.4f} deg, "
+            f"achieved={achieved_deg:.4f} deg, {pass_label} pass)."
+        )
+    return error_deg
+
+
 def run_relaxed_1d_torsional_scan(
     *,
     molecule_id: str = "H2O2",
@@ -1057,6 +1130,7 @@ def run_relaxed_1d_torsional_scan(
         165.0,
         180.0,
     ),
+    dihedral_atom_indices_0based: tuple[int, int, int, int] = (0, 1, 2, 3),
     method: str = "rhf",
     basis: str = "6-31g*",
     charge: int = 0,
@@ -1065,6 +1139,8 @@ def run_relaxed_1d_torsional_scan(
     nlc_grid_level: int = 2,
     bidirectional: bool = False,
     hysteresis_threshold_kcal_mol: float = 0.1,
+    dihedral_tolerance_deg: float = 1.0,
+    maxsteps: int = 60,
     output_json: str | Path | None = None,
 ) -> RelaxedTorsionalScanReceipt:
     """Run a genuine PySCF + geomeTRIC relaxed 1D torsional PES scan on H2O2.
@@ -1084,6 +1160,22 @@ def run_relaxed_1d_torsional_scan(
         or hysteresis_threshold_kcal_mol <= 0.0
     ):
         raise ValueError("hysteresis_threshold_kcal_mol must be finite and positive.")
+    if (
+        isinstance(dihedral_tolerance_deg, bool)
+        or not math.isfinite(dihedral_tolerance_deg)
+        or dihedral_tolerance_deg <= 0.0
+    ):
+        raise ValueError("dihedral_tolerance_deg must be finite and positive.")
+    if isinstance(maxsteps, bool) or not isinstance(maxsteps, int) or maxsteps < 1:
+        raise ValueError("maxsteps must be a positive integer.")
+
+    symbols = ("H", "O", "O", "H")
+    dihedral_idx = dihedral_atom_indices_0based
+    # Validate dihedral_idx and target angles up front before importing PySCF.
+    for angle in dihedral_angles_deg:
+        _format_geometric_dihedral_constraint(
+            dihedral_idx, float(angle), atom_count=len(symbols)
+        )
 
     spec = _parse_pyscf_method(
         method,
@@ -1094,10 +1186,8 @@ def run_relaxed_1d_torsional_scan(
     import geometric
     import pyscf
     from pyscf import gto
-    from pyscf.geomopt.geometric_solver import optimize
+    from pyscf.geomopt import geometric_solver
 
-    symbols = ("H", "O", "O", "H")
-    dihedral_idx = (0, 1, 2, 3)
     angles = [float(angle) for angle in dihedral_angles_deg]
 
     def _run_pass(
@@ -1140,17 +1230,28 @@ def run_relaxed_1d_torsional_scan(
             # geomeTRIC uses 1-based atom indices for $set dihedral constraints
             constraint_file = tmp_root / f"constraints_{pass_label}_{idx:02d}.txt"
             constraint_file.write_text(
-                f"$set\ndihedral 1 2 3 4 {target_deg:.6f}\n",
+                _format_geometric_dihedral_constraint(
+                    dihedral_idx,
+                    target_deg,
+                    atom_count=len(symbols),
+                ),
                 encoding="utf-8",
             )
             log_path = tmp_root / f"geom_{pass_label}_{idx:02d}.log"
-            mol_opt = optimize(
+            conv, mol_opt = geometric_solver.kernel(
                 opt_target,
+                assert_convergence=False,
                 constraints=str(constraint_file),
                 log=str(log_path),
-                maxsteps=60,
+                maxsteps=maxsteps,
                 qccnv=True,
             )
+            if not bool(conv):
+                raise RuntimeError(
+                    "geomeTRIC constrained optimization failed to converge at "
+                    f"dihedral {target_deg} deg ({pass_label} pass, "
+                    f"maxsteps={maxsteps})."
+                )
 
             # Recompute authenticated SCF energy at the converged relaxed geometry
             mf_final = _build_pyscf_scf(
@@ -1196,7 +1297,15 @@ def run_relaxed_1d_torsional_scan(
                 mol_opt.atom_coords(unit="Angstrom"), dtype=np.float64
             )
             prev_coords = opt_coords_ang
-            achieved_deg = abs(_dihedral_degrees(opt_coords_ang, dihedral_idx))
+            signed_achieved_deg = _dihedral_degrees(opt_coords_ang, dihedral_idx)
+            _check_dihedral_constraint_deviation(
+                signed_achieved_deg,
+                target_deg,
+                max_error_deg=dihedral_tolerance_deg,
+                pass_label=pass_label,
+                allow_mirror=True,
+            )
+            achieved_deg = abs(signed_achieved_deg)
             geom_tuple = tuple(
                 (float(row[0]), float(row[1]), float(row[2])) for row in opt_coords_ang
             )
@@ -1397,7 +1506,10 @@ __all__ = [
     "VibrationalCorrectionTriple",
     "ZpveSummary",
     "_build_pyscf_scf",
+    "_check_dihedral_constraint_deviation",
+    "_format_geometric_dihedral_constraint",
     "_parse_pyscf_method",
+    "_periodic_dihedral_error_deg",
     "export_spyfy_geom_handoff",
     "parse_orca_vpt2_rotational_constants",
     "run_relaxed_1d_torsional_scan",

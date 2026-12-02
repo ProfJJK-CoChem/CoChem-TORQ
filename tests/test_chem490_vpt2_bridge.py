@@ -19,8 +19,11 @@ from cochem_torq.chem490_vpt2_bridge import (
     SpyfyGeomHandoffPacket,
     _build_h2o2_geometry,
     _build_pyscf_scf,
+    _check_dihedral_constraint_deviation,
     _dihedral_degrees,
+    _format_geometric_dihedral_constraint,
     _parse_pyscf_method,
+    _periodic_dihedral_error_deg,
     _set_h2o2_dihedral,
     export_spyfy_geom_handoff,
     parse_orca_vpt2_rotational_constants,
@@ -420,6 +423,58 @@ def test_real_pyscf_r2scan_d4_relaxed_1d_torsional_scan_h2o2(tmp_path: Path) -> 
     assert reloaded.scan_sha256 == receipt.scan_sha256
 
 
+def test_format_geometric_dihedral_constraint_uses_custom_indices() -> None:
+    assert (
+        _format_geometric_dihedral_constraint((2, 4, 5, 7), 60.0)
+        == "$set\ndihedral 3 5 6 8 60.000000\n"
+    )
+    assert (
+        _format_geometric_dihedral_constraint((3, 2, 1, 0), 115.0, atom_count=4)
+        == "$set\ndihedral 4 3 2 1 115.000000\n"
+    )
+    with pytest.raises(ValueError, match="distinct"):
+        _format_geometric_dihedral_constraint((0, 1, 1, 3), 90.0)
+    with pytest.raises(ValueError, match="exceeds atom_count"):
+        _format_geometric_dihedral_constraint((0, 1, 2, 4), 90.0, atom_count=4)
+    with pytest.raises(ValueError, match="exceeds atom_count"):
+        run_relaxed_1d_torsional_scan(
+            dihedral_angles_deg=(0.0,),
+            dihedral_atom_indices_0based=(0, 1, 2, 4),
+        )
+    with pytest.raises(ValueError, match="maxsteps"):
+        run_relaxed_1d_torsional_scan(dihedral_angles_deg=(0.0,), maxsteps=0)
+    with pytest.raises(ValueError, match="dihedral_tolerance_deg"):
+        run_relaxed_1d_torsional_scan(
+            dihedral_angles_deg=(0.0,), dihedral_tolerance_deg=0.0
+        )
+
+
+def test_periodic_dihedral_error_and_deviation_guard() -> None:
+    assert math.isclose(_periodic_dihedral_error_deg(179.9, -180.0), 0.1, abs_tol=1e-9)
+    assert math.isclose(_periodic_dihedral_error_deg(-179.8, 180.0), 0.2, abs_tol=1e-9)
+    assert math.isclose(_periodic_dihedral_error_deg(-0.05, 0.0), 0.05, abs_tol=1e-9)
+    assert math.isclose(_periodic_dihedral_error_deg(359.7, 0.0), 0.3, abs_tol=1e-9)
+    assert math.isclose(
+        _periodic_dihedral_error_deg(-115.0, 115.0, allow_mirror=True),
+        0.0,
+        abs_tol=1e-9,
+    )
+    assert math.isclose(
+        _periodic_dihedral_error_deg(-115.0, 115.0, allow_mirror=False),
+        130.0,
+        abs_tol=1e-9,
+    )
+    assert _check_dihedral_constraint_deviation(115.4, 115.0, max_error_deg=1.0) <= 1.0
+    with pytest.raises(RuntimeError, match="Constrained dihedral deviated"):
+        _check_dihedral_constraint_deviation(
+            116.5, 115.0, max_error_deg=1.0, pass_label="fwd"
+        )
+    with pytest.raises(RuntimeError, match="rev pass"):
+        _check_dihedral_constraint_deviation(
+            178.5, 180.0, max_error_deg=1.0, pass_label="rev"
+        )
+
+
 @pytest.mark.real_engine
 def test_real_pyscf_bidirectional_hysteresis_scan_h2o2() -> None:
     receipt = run_relaxed_1d_torsional_scan(
@@ -437,6 +492,38 @@ def test_real_pyscf_bidirectional_hysteresis_scan_h2o2() -> None:
     assert receipt.max_hysteresis_kcal_mol is not None
     assert receipt.max_hysteresis_kcal_mol < 0.1
     assert receipt.hysteresis_detected is False
+
+
+@pytest.mark.real_engine
+def test_real_pyscf_custom_dihedral_indices_and_nonconvergence_guard() -> None:
+    receipt = run_relaxed_1d_torsional_scan(
+        molecule_id="H2O2",
+        dihedral_angles_deg=(0.0, 115.0, 180.0),
+        dihedral_atom_indices_0based=(3, 2, 1, 0),
+        method="rhf",
+        basis="6-31g*",
+        bidirectional=True,
+    )
+    assert receipt.dihedral_atom_indices_0based == (3, 2, 1, 0)
+    assert receipt.reverse_points is not None
+    assert len(receipt.points) == len(receipt.reverse_points) == 3
+    assert receipt.hysteresis_detected is False
+    for pt in (*receipt.points, *receipt.reverse_points):
+        assert (
+            _periodic_dihedral_error_deg(
+                pt.achieved_dihedral_deg, pt.target_dihedral_deg
+            )
+            <= 1.0
+        )
+
+    with pytest.raises(RuntimeError, match="failed to converge"):
+        run_relaxed_1d_torsional_scan(
+            molecule_id="H2O2",
+            dihedral_angles_deg=(60.0,),
+            method="rhf",
+            basis="6-31g*",
+            maxsteps=1,
+        )
 
 
 def test_committed_benchmark_receipts_are_valid_and_provenance_checked() -> None:
