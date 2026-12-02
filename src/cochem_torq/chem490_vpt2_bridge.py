@@ -398,6 +398,7 @@ class RelaxedTorsionalScanReceipt(_StrictModel):
     optimizer: Literal["geomeTRIC"] = "geomeTRIC"
     optimizer_version: str
     dihedral_atom_indices_0based: tuple[int, int, int, int]
+    signed_dihedral: bool = False
     dft_grid_level: int | None = None
     nlc_grid_level: int | None = None
     dispersion_applied: str | None = None
@@ -1140,6 +1141,7 @@ def run_relaxed_1d_torsional_scan(
     bidirectional: bool = False,
     hysteresis_threshold_kcal_mol: float = 0.1,
     dihedral_tolerance_deg: float = 1.0,
+    signed_dihedral: bool = False,
     maxsteps: int = 60,
     output_json: str | Path | None = None,
 ) -> RelaxedTorsionalScanReceipt:
@@ -1150,7 +1152,10 @@ def run_relaxed_1d_torsional_scan(
     DFT methods enforce explicit grids (level >= 4), full moving-grid gradient
     response, explicit empirical dispersion (``d3bj`` / ``d4``) or VV10 NLC
     (``nlc="vv10"``, ``nlcgrids.level >= 2``) with Guard G7 forbidding
-    ``nlc + disp``. Zero mocks, zero interpolated/fabricated points.
+    ``nlc + disp``. Set ``signed_dihedral=True`` for chiral targets where
+    mirror-image dihedrals ``±phi`` are non-equivalent (disables mirror-angle
+    equivalence and preserves signed ``achieved_dihedral_deg``). Zero mocks,
+    zero interpolated/fabricated points.
     """
     if not dihedral_angles_deg:
         raise ValueError("At least one dihedral angle is required for a 1D scan.")
@@ -1166,6 +1171,8 @@ def run_relaxed_1d_torsional_scan(
         or dihedral_tolerance_deg <= 0.0
     ):
         raise ValueError("dihedral_tolerance_deg must be finite and positive.")
+    if not isinstance(signed_dihedral, bool):
+        raise ValueError("signed_dihedral must be a boolean.")
     if isinstance(maxsteps, bool) or not isinstance(maxsteps, int) or maxsteps < 1:
         raise ValueError("maxsteps must be a positive integer.")
 
@@ -1303,9 +1310,11 @@ def run_relaxed_1d_torsional_scan(
                 target_deg,
                 max_error_deg=dihedral_tolerance_deg,
                 pass_label=pass_label,
-                allow_mirror=True,
+                allow_mirror=not signed_dihedral,
             )
-            achieved_deg = abs(signed_achieved_deg)
+            achieved_deg = (
+                signed_achieved_deg if signed_dihedral else abs(signed_achieved_deg)
+            )
             geom_tuple = tuple(
                 (float(row[0]), float(row[1]), float(row[2])) for row in opt_coords_ang
             )
@@ -1401,6 +1410,7 @@ def run_relaxed_1d_torsional_scan(
         "optimizer": "geomeTRIC",
         "optimizer_version": geo_version,
         "dihedral_atom_indices_0based": list(dihedral_idx),
+        "signed_dihedral": signed_dihedral,
         "dft_grid_level": spec.dft_grid_level,
         "nlc_grid_level": spec.nlc_grid_level,
         "dispersion_applied": spec.dispersion,
@@ -1446,6 +1456,7 @@ def run_relaxed_1d_torsional_scan(
         engine_version=pyscf_version,
         optimizer_version=geo_version,
         dihedral_atom_indices_0based=dihedral_idx,
+        signed_dihedral=signed_dihedral,
         dft_grid_level=spec.dft_grid_level,
         nlc_grid_level=spec.nlc_grid_level,
         dispersion_applied=spec.dispersion,

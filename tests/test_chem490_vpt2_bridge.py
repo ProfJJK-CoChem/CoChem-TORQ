@@ -447,6 +447,11 @@ def test_format_geometric_dihedral_constraint_uses_custom_indices() -> None:
         run_relaxed_1d_torsional_scan(
             dihedral_angles_deg=(0.0,), dihedral_tolerance_deg=0.0
         )
+    with pytest.raises(ValueError, match="signed_dihedral"):
+        run_relaxed_1d_torsional_scan(
+            dihedral_angles_deg=(0.0,),
+            signed_dihedral="yes",  # type: ignore[arg-type]
+        )
 
 
 def test_periodic_dihedral_error_and_deviation_guard() -> None:
@@ -472,6 +477,34 @@ def test_periodic_dihedral_error_and_deviation_guard() -> None:
     with pytest.raises(RuntimeError, match="rev pass"):
         _check_dihedral_constraint_deviation(
             178.5, 180.0, max_error_deg=1.0, pass_label="rev"
+        )
+    with pytest.raises(RuntimeError, match="Constrained dihedral deviated"):
+        _check_dihedral_constraint_deviation(
+            -115.0, 115.0, max_error_deg=1.0, allow_mirror=False
+        )
+
+
+@pytest.mark.real_engine
+def test_real_pyscf_signed_dihedral_preserves_enantiomeric_sign() -> None:
+    receipt = run_relaxed_1d_torsional_scan(
+        molecule_id="H2O2_signed",
+        dihedral_angles_deg=(-115.0, 115.0),
+        method="rhf",
+        basis="6-31g*",
+        signed_dihedral=True,
+    )
+    assert receipt.signed_dihedral is True
+    assert len(receipt.points) == 2
+    assert receipt.points[0].achieved_dihedral_deg < -114.0
+    assert receipt.points[1].achieved_dihedral_deg > 114.0
+    for pt in receipt.points:
+        assert (
+            _periodic_dihedral_error_deg(
+                pt.achieved_dihedral_deg,
+                pt.target_dihedral_deg,
+                allow_mirror=False,
+            )
+            <= 1.0
         )
 
 
