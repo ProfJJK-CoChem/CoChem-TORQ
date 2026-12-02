@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from cochem_torq import module_provider
+from cochem_torq import module_provider, registry
 from cochem_torq.chem490_vpt2_bridge import (
     COLLABORATOR_INSTITUTION,
     HANDOFF_SCHEMA,
@@ -17,6 +17,11 @@ from cochem_torq.chem490_vpt2_bridge import (
     OrcaVpt2RotationalRecord,
     RelaxedTorsionalScanReceipt,
     SpyfyGeomHandoffPacket,
+    _build_h2o2_geometry,
+    _build_pyscf_scf,
+    _dihedral_degrees,
+    _parse_pyscf_method,
+    _set_h2o2_dihedral,
     export_spyfy_geom_handoff,
     parse_orca_vpt2_rotational_constants,
     run_relaxed_1d_torsional_scan,
@@ -170,6 +175,7 @@ def test_rejects_empty_or_non_rotational_orca_file(tmp_path: Path) -> None:
         parse_orca_vpt2_rotational_constants(no_rot)
 
 
+@pytest.mark.real_engine
 def test_real_pyscf_relaxed_1d_torsional_scan_h2o2(tmp_path: Path) -> None:
     out_json = tmp_path / "h2o2_3pt_scan.json"
     receipt = run_relaxed_1d_torsional_scan(
@@ -182,6 +188,13 @@ def test_real_pyscf_relaxed_1d_torsional_scan_h2o2(tmp_path: Path) -> None:
 
     assert receipt.schema_version == SCAN_SCHEMA
     assert receipt.collaborator_institution == COLLABORATOR_INSTITUTION
+    assert receipt.dft_grid_level is None
+    assert receipt.nlc_grid_level is None
+    assert receipt.dispersion_applied is None
+    assert receipt.nlc_applied is None
+    assert receipt.scan_direction == "forward"
+    assert receipt.grid_extrema_not_refined_stationary_points is True
+    assert receipt.reverse_points is None
     assert len(receipt.points) == 3
     assert all(pt.scf_converged for pt in receipt.points)
     # Physical H2O2 internal rotation ordering: E(cis=0) > E(trans=180) > E(skew=115)
@@ -195,6 +208,235 @@ def test_real_pyscf_relaxed_1d_torsional_scan_h2o2(tmp_path: Path) -> None:
         json.loads(out_json.read_text(encoding="utf-8"))
     )
     assert reloaded.scan_sha256 == receipt.scan_sha256
+
+
+def test_parse_pyscf_method_accepts_dft_dispersion_and_vv10_with_explicit_grids() -> (
+    None
+):
+    rhf = _parse_pyscf_method("rhf")
+    assert rhf.is_dft is False
+    assert rhf.dft_grid_level is None
+    assert rhf.dispersion is None
+    assert rhf.nlc is None
+
+    for label, xc, disp in (
+        ("r2scan-d4", "r2scan", "d4"),
+        ("r2SCAN-D4", "r2scan", "d4"),
+        ("b3lyp-d3bj", "b3lyp", "d3bj"),
+        ("b3lyp-d4", "b3lyp", "d4"),
+        ("pbe-d4", "pbe", "d4"),
+        ("pbe0-d3bj", "pbe0", "d3bj"),
+    ):
+        spec = _parse_pyscf_method(label)
+        assert spec.is_dft is True
+        assert spec.xc == xc
+        assert spec.dispersion == disp
+        assert spec.nlc is None
+        assert spec.dft_grid_level == 4
+        assert spec.nlc_grid_level is None
+
+    for label, xc in (("wb97x-v", "wb97x-v"), ("wb97m-v", "wb97m-v")):
+        spec = _parse_pyscf_method(label)
+        assert spec.is_dft is True
+        assert spec.xc == xc
+        assert spec.dispersion is None
+        assert spec.nlc == "vv10"
+        assert spec.dft_grid_level == 4
+        assert spec.nlc_grid_level == 2
+
+
+@pytest.mark.parametrize(
+    "bad_method",
+    [
+        "wb97x-v-d4",
+        "wb97x-v-d3bj",
+        "wb97m-v-d4",
+        "wb97m-v-d3bj",
+        "b97m-v-d4",
+    ],
+)
+def test_parse_pyscf_method_guard_g7_forbids_nlc_plus_disp(bad_method: str) -> None:
+    with pytest.raises(ValueError, match="Guard G7"):
+        _parse_pyscf_method(bad_method)
+    with pytest.raises(ValueError, match="Guard G7"):
+        run_relaxed_1d_torsional_scan(
+            dihedral_angles_deg=(0.0,),
+            method=bad_method,
+            basis="def2-svp",
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_method",
+    [
+        "",
+        "b3lyp-d3",
+        "b3lyp-d2",
+        "r2scan-d3zero",
+        "pbe-d3(bj)",
+        "b3lyp-vdw",
+        "rhf-d4",
+        "hf-d3bj",
+        "revdsd-pbep86-d4",
+        "unknown-d4",
+    ],
+)
+def test_parse_pyscf_method_fails_closed_on_unsupported_tokens(bad_method: str) -> None:
+    with pytest.raises(ValueError):
+        _parse_pyscf_method(bad_method)
+
+
+def test_parse_pyscf_method_rejects_pyscf_default_grid_level_3() -> None:
+    with pytest.raises(ValueError, match=">= 4"):
+        _parse_pyscf_method("r2scan-d4", dft_grid_level=3)
+    with pytest.raises(ValueError, match=">= 2"):
+        _parse_pyscf_method("wb97x-v", nlc_grid_level=1)
+
+
+def test_set_h2o2_dihedral_preserves_bond_lengths_and_hits_target_angle() -> None:
+    import numpy as np
+
+    start = np.asarray(_build_h2o2_geometry(115.0), dtype=np.float64)
+    rotated = np.asarray(_set_h2o2_dihedral(start, 45.0), dtype=np.float64)
+    assert math.isclose(_dihedral_degrees(rotated, (0, 1, 2, 3)), 45.0, abs_tol=1e-9)
+    assert math.isclose(
+        float(np.linalg.norm(rotated[1] - rotated[2])),
+        float(np.linalg.norm(start[1] - start[2])),
+        abs_tol=1e-12,
+    )
+    assert math.isclose(
+        float(np.linalg.norm(rotated[3] - rotated[2])),
+        float(np.linalg.norm(start[3] - start[2])),
+        abs_tol=1e-12,
+    )
+
+
+def test_c19_registry_and_module_provider_provenance_metadata() -> None:
+    def _load_profile(profile_id: str) -> dict[str, object]:
+        try:
+            return registry.get_profile(profile_id)
+        except ModuleNotFoundError:
+            # Minimal host venv without rfc8785 still verifies raw profile dict.
+            return registry._PROFILES[profile_id]
+
+    revdsd = _load_profile("revdsd-pbep86-d4-experimental")
+    assert revdsd["method_family"] == "F05"
+    assert revdsd["runnable"] is False
+    assert revdsd["availability"] == "documented"
+    assert revdsd["dispersion"] == "d4"
+    revdsd_num = revdsd["numerical"]
+    revdsd_deriv = revdsd["derivatives"]
+    assert isinstance(revdsd_num, dict) and revdsd_num["dft_grid_level"] == 5
+    assert isinstance(revdsd_deriv, dict)
+    assert revdsd_deriv["gradient"] == "unavailable_for_gks_double_hybrid"
+    assert revdsd_deriv["hessian"] == "unavailable"
+    assert "GKS/double-hybrid" in str(revdsd_deriv["analytic_coverage"])
+
+    for dft_id in ("pbe-d4-def2-svp-validation", "b3lyp-d4-def2-svp-validation"):
+        prof = _load_profile(dft_id)
+        num = prof["numerical"]
+        deriv = prof["derivatives"]
+        assert isinstance(num, dict) and isinstance(deriv, dict)
+        assert num["dft_grid_level"] == 4
+        assert num["hessian_step_bohr"] == 0.002
+        assert deriv["gradient"] == "analytic"
+        assert deriv["gradient_grid_response"] is True
+        assert deriv["hessian"] == "centered_difference_of_analytic_gradient"
+        assert deriv["hessian_two_step_bohr"] == [0.002, 0.001]
+
+    mp2_prof = _load_profile("mp2-cc-pvdz-validation")
+    mp2_num = mp2_prof["numerical"]
+    mp2_deriv = mp2_prof["derivatives"]
+    assert isinstance(mp2_num, dict) and isinstance(mp2_deriv, dict)
+    assert "dft_grid_level" not in mp2_num
+    assert mp2_num["hessian_step_bohr"] == 0.005
+    assert mp2_deriv["hessian_two_step_bohr"] == [0.005, 0.0025]
+
+    apis = module_provider.scientific_metadata()["scientific_apis"]
+    assert (
+        apis["research_scan"]["scan_relaxation_mode"]
+        == "rigid_fragment_com_not_relaxed_barrier"
+    )
+    assert (
+        apis["wiberg_lowdin"]["population_convention"]
+        == "lowdin_orthogonalized_ao_not_nao_not_nbo"
+    )
+    assert (
+        apis["wiberg_nao"]["population_convention"]
+        == "pyscf_natural_ao_wiberg_pair_descriptors_not_lowdin_not_npa_not_nbo"
+    )
+
+
+@pytest.mark.real_engine
+def test_real_pyscf_build_scf_grids_dispersion_and_vv10() -> None:
+    from pyscf import gto
+
+    mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="def2-svp", verbose=0)
+    mf_r2 = _build_pyscf_scf(mol, "r2scan-d4")
+    assert mf_r2.grids.level == 4
+    assert mf_r2.disp == "d4"
+
+    mf_b3_d3 = _build_pyscf_scf(mol, "b3lyp-d3bj")
+    assert mf_b3_d3.grids.level == 4
+    assert mf_b3_d3.disp == "d3bj"
+
+    mf_wb = _build_pyscf_scf(mol, "wb97x-v")
+    assert mf_wb.grids.level == 4
+    assert mf_wb.nlc == "vv10"
+    assert mf_wb.nlcgrids.level == 2
+    assert getattr(mf_wb, "disp", None) is None
+
+    with pytest.raises(ValueError, match="Guard G7"):
+        _build_pyscf_scf(mol, "wb97m-v-d4")
+
+
+@pytest.mark.real_engine
+def test_real_pyscf_r2scan_d4_relaxed_1d_torsional_scan_h2o2(tmp_path: Path) -> None:
+    out_json = tmp_path / "h2o2_r2scan_d4_3pt_scan.json"
+    receipt = run_relaxed_1d_torsional_scan(
+        molecule_id="H2O2",
+        dihedral_angles_deg=(0.0, 115.0, 180.0),
+        method="r2scan-d4",
+        basis="def2-svp",
+        output_json=out_json,
+    )
+
+    assert receipt.method == "r2scan-d4"
+    assert receipt.basis == "def2-svp"
+    assert receipt.dft_grid_level == 4
+    assert receipt.nlc_grid_level is None
+    assert receipt.dispersion_applied == "d4"
+    assert receipt.nlc_applied is None
+    assert receipt.scan_direction == "forward"
+    assert receipt.grid_extrema_not_refined_stationary_points is True
+    assert len(receipt.points) == 3
+    assert all(pt.scf_converged for pt in receipt.points)
+    assert receipt.cis_barrier_cm1 is not None and receipt.cis_barrier_cm1 > 1500.0
+    assert receipt.trans_barrier_cm1 is not None and receipt.trans_barrier_cm1 > 100.0
+    assert receipt.cis_barrier_cm1 > receipt.trans_barrier_cm1
+    reloaded = RelaxedTorsionalScanReceipt.model_validate(
+        json.loads(out_json.read_text(encoding="utf-8"))
+    )
+    assert reloaded.scan_sha256 == receipt.scan_sha256
+
+
+@pytest.mark.real_engine
+def test_real_pyscf_bidirectional_hysteresis_scan_h2o2() -> None:
+    receipt = run_relaxed_1d_torsional_scan(
+        molecule_id="H2O2",
+        dihedral_angles_deg=(0.0, 115.0, 180.0),
+        method="rhf",
+        basis="6-31g*",
+        bidirectional=True,
+    )
+    assert receipt.scan_direction == "bidirectional"
+    assert receipt.grid_extrema_not_refined_stationary_points is True
+    assert receipt.reverse_points is not None
+    assert len(receipt.reverse_points) == 3
+    assert receipt.max_hysteresis_hartree is not None
+    assert receipt.max_hysteresis_kcal_mol is not None
+    assert receipt.max_hysteresis_kcal_mol < 0.1
+    assert receipt.hysteresis_detected is False
 
 
 def test_committed_benchmark_receipts_are_valid_and_provenance_checked() -> None:
