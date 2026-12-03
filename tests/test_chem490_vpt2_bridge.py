@@ -22,6 +22,7 @@ from cochem_torq.chem490_vpt2_bridge import (
     _check_dihedral_constraint_deviation,
     _dihedral_degrees,
     _format_geometric_dihedral_constraint,
+    _observed_dispersion_model,
     _parse_pyscf_method,
     _periodic_dihedral_error_deg,
     _set_h2o2_dihedral,
@@ -372,22 +373,35 @@ def test_c19_registry_and_module_provider_provenance_metadata() -> None:
 
 @pytest.mark.real_engine
 def test_real_pyscf_build_scf_grids_dispersion_and_vv10() -> None:
+    import importlib.util
+
     from pyscf import gto
 
     mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="def2-svp", verbose=0)
     mf_r2 = _build_pyscf_scf(mol, "r2scan-d4")
     assert mf_r2.grids.level == 4
-    assert mf_r2.disp == "d4"
+    assert _observed_dispersion_model(mf_r2) == "d4"
+    e_r2 = float(mf_r2.kernel())
+    assert mf_r2.converged and math.isfinite(e_r2)
+    e_disp_r2 = mf_r2.scf_summary.get("dispersion")
+    assert e_disp_r2 is not None and float(e_disp_r2) < 0.0
 
-    mf_b3_d3 = _build_pyscf_scf(mol, "b3lyp-d3bj")
-    assert mf_b3_d3.grids.level == 4
-    assert mf_b3_d3.disp == "d3bj"
+    if importlib.util.find_spec("dftd3") is not None or (
+        importlib.util.find_spec("pyscf.dispersion") is not None
+    ):
+        mf_b3_d3 = _build_pyscf_scf(mol, "b3lyp-d3bj")
+        assert mf_b3_d3.grids.level == 4
+        assert _observed_dispersion_model(mf_b3_d3) == "d3bj"
+        e_b3 = float(mf_b3_d3.kernel())
+        assert mf_b3_d3.converged and math.isfinite(e_b3)
+        e_disp_b3 = mf_b3_d3.scf_summary.get("dispersion")
+        assert e_disp_b3 is not None and float(e_disp_b3) < 0.0
 
     mf_wb = _build_pyscf_scf(mol, "wb97x-v")
     assert mf_wb.grids.level == 4
     assert mf_wb.nlc == "vv10"
     assert mf_wb.nlcgrids.level == 2
-    assert getattr(mf_wb, "disp", None) is None
+    assert _observed_dispersion_model(mf_wb) is None
 
     with pytest.raises(ValueError, match="Guard G7"):
         _build_pyscf_scf(mol, "wb97m-v-d4")

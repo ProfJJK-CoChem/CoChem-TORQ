@@ -320,6 +320,152 @@ def _parse_pyscf_method(
     )
 
 
+def _observed_dispersion_model(mf: Any) -> str | None:
+    """Return the active empirical dispersion label on a PySCF SCF object."""
+    native = getattr(mf, "_cochem_dispersion_model", None)
+    if isinstance(native, str) and native.strip():
+        return native.strip().lower()
+    raw_disp = getattr(mf, "disp", None)
+    if isinstance(raw_disp, str) and raw_disp.strip():
+        return raw_disp.strip().lower()
+    return None
+
+
+def _apply_dftd4_to_scf(mf: Any) -> Any:
+    """Attach authentic DFT-D4 energy + analytical gradients to a PySCF SCF object."""
+    try:
+        from dftd4.pyscf import energy as d4_energy
+    except ImportError:
+        d4_energy = None
+
+    if d4_energy is not None:
+        wrapped: Any = d4_energy(mf)
+        if getattr(wrapped, "with_dftd4", None) is not None:
+            wrapped.with_dftd4.stdout = wrapped.mol.stdout
+        wrapped._cochem_dispersion_model = "d4"
+        return wrapped
+
+    try:
+        import pyscf.dispersion as _pyscf_dispersion  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "Authentic DFT-D4 backend ('dftd4.pyscf' or 'pyscf.dispersion') is "
+            "required for D4 dispersion; refusing to silently drop dispersion."
+        ) from exc
+    mf.disp = "d4"
+    mf._cochem_dispersion_model = "d4"
+    return mf
+
+
+def _apply_dftd3_bj_to_scf(mf: Any, xc: str) -> Any:
+    """Attach authentic DFT-D3(BJ) energy and gradients to a PySCF SCF object."""
+    import importlib
+
+    dftd3_iface: Any = None
+    try:
+        dftd3_iface = importlib.import_module("dftd3.interface")
+    except ImportError:
+        dftd3_iface = None
+
+    if dftd3_iface is not None:
+        from pyscf import gto, lib
+
+        # Fail closed immediately if the functional has no tabulated D3(BJ) parameters
+        damping_param = dftd3_iface.RationalDampingParam(method=xc, atm=False)
+
+        class _NativeDFTD3BJ:
+            def __init__(self, mol: Any, param: Any) -> None:
+                self.mol = mol
+                self.param = param
+                self.edisp: float | None = None
+                self.grads: np.ndarray[Any, Any] | None = None
+
+            def kernel(self) -> tuple[float, np.ndarray[Any, Any]]:
+                numbers = np.asarray(
+                    [gto.charge(sym) for sym in self.mol.elements], dtype=np.int32
+                )
+                positions_bohr = np.asarray(
+                    self.mol.atom_coords(unit="Bohr"), dtype=np.float64
+                )
+                res = dftd3_iface.DispersionModel(
+                    numbers, positions_bohr
+                ).get_dispersion(self.param, grad=True)
+                edisp = float(res["energy"])
+                grads = np.asarray(res["gradient"], dtype=np.float64)
+                self.edisp = edisp
+                self.grads = grads
+                return edisp, grads
+
+            def reset(self, mol: Any) -> _NativeDFTD3BJ:
+                if mol is not None:
+                    self.mol = mol
+                return self
+
+        def _wrap_d3_grad(mfgrad: Any) -> Any:
+            base_grad_cls = mfgrad.__class__
+
+            class _DFTD3BJGrad(base_grad_cls):  # type: ignore[valid-type,misc]
+                def grad_nuc(
+                    self, mol: Any = None, atmlst: Any = None
+                ) -> np.ndarray[Any, Any]:
+                    nuc_g = np.asarray(
+                        base_grad_cls.grad_nuc(self, mol, atmlst), dtype=np.float64
+                    )
+                    with_d3 = getattr(self.base, "with_dftd3", None)
+                    if with_d3 is not None:
+                        if mol is not None and mol is not with_d3.mol:
+                            with_d3.reset(mol)
+                        _, disp_g = with_d3.kernel()
+                        if atmlst is not None:
+                            disp_g = disp_g[atmlst]
+                        nuc_g = nuc_g + disp_g
+                    return nuc_g
+
+            wrapped_grad: Any = _DFTD3BJGrad.__new__(_DFTD3BJGrad)
+            wrapped_grad.__dict__.update(mfgrad.__dict__)
+            return wrapped_grad
+
+        base_scf_cls = mf.__class__
+
+        class _DFTD3BJSCF(base_scf_cls):  # type: ignore[valid-type,misc]
+            def __init__(self, method: Any, with_dftd3: _NativeDFTD3BJ) -> None:
+                self.__dict__.update(method.__dict__)
+                self.with_dftd3 = with_dftd3
+                self._cochem_dispersion_model = "d3bj"
+                self._keys.update(["with_dftd3", "_cochem_dispersion_model"])
+
+            def energy_nuc(self) -> float:
+                enuc = float(base_scf_cls.energy_nuc(self))
+                if self.with_dftd3 is not None:
+                    edisp, _ = self.with_dftd3.kernel()
+                    self.scf_summary["dispersion"] = edisp
+                    enuc += edisp
+                return enuc
+
+            def reset(self, mol: Any = None) -> Any:
+                if self.with_dftd3 is not None and mol is not None:
+                    self.with_dftd3.reset(mol)
+                return base_scf_cls.reset(self, mol)
+
+            def nuc_grad_method(self) -> Any:
+                return _wrap_d3_grad(base_scf_cls.nuc_grad_method(self))
+
+            Gradients = lib.alias(nuc_grad_method, alias_name="Gradients")
+
+        return _DFTD3BJSCF(mf, _NativeDFTD3BJ(mf.mol, damping_param))
+
+    try:
+        import pyscf.dispersion as _pyscf_dispersion  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "Authentic DFT-D3(BJ) backend ('dftd3' or 'pyscf.dispersion') is "
+            "required for D3(BJ) dispersion; refusing to silently drop dispersion."
+        ) from exc
+    mf.disp = "d3bj"
+    mf._cochem_dispersion_model = "d3bj"
+    return mf
+
+
 def _build_pyscf_scf(
     mol: Any,
     method: str,
@@ -352,16 +498,10 @@ def _build_pyscf_scf(
             assert spec.nlc_grid_level is not None
             mf.nlc = spec.nlc
             mf.nlcgrids.level = spec.nlc_grid_level
-        if spec.dispersion is not None:
-            try:
-                import pyscf.dispersion as _pyscf_dispersion  # noqa: F401
-            except ImportError as exc:
-                raise RuntimeError(
-                    "PySCF dispersion backend is required for "
-                    f"{spec.canonical_method!r} (mf.disp={spec.dispersion!r}); "
-                    "refusing to silently drop dispersion."
-                ) from exc
-            mf.disp = spec.dispersion
+        if spec.dispersion == "d4":
+            mf = _apply_dftd4_to_scf(mf)
+        elif spec.dispersion == "d3bj":
+            mf = _apply_dftd3_bj_to_scf(mf, spec.xc)
     mf.conv_tol = conv_tol
     return mf
 
@@ -1291,7 +1431,7 @@ def run_relaxed_1d_torsional_scan(
             if spec.dispersion is not None:
                 disp_energy = mf_final.scf_summary.get("dispersion")
                 if (
-                    str(getattr(mf_final, "disp", "")).lower() != spec.dispersion
+                    _observed_dispersion_model(mf_final) != spec.dispersion
                     or disp_energy is None
                     or not math.isfinite(float(disp_energy))
                 ):
