@@ -73,7 +73,19 @@ def test_entry_point_exposes_unique_owned_callable_and_truthful_nbo_absence() ->
     for name in ("nbo_analysis",):
         assert metadata["scientific_apis"][name]["available"] is False
         assert "producer" in metadata["scientific_apis"][name]["reason"]
+    assert (
+        metadata["scientific_apis"]["research_scan"]["scan_relaxation_mode"]
+        == "rigid_fragment_com_not_relaxed_barrier"
+    )
+    assert (
+        metadata["scientific_apis"]["wiberg_lowdin"]["population_convention"]
+        == "lowdin_orthogonalized_ao_not_nao_not_nbo"
+    )
     nao = metadata["scientific_apis"]["wiberg_nao"]
+    assert (
+        nao["population_convention"]
+        == "pyscf_natural_ao_wiberg_pair_descriptors_not_lowdin_not_npa_not_nbo"
+    )
     assert type(nao["available"]) is bool
     if nao["available"]:
         assert nao["algorithm"]["engine_version"] == "2.14.0"
@@ -218,6 +230,11 @@ def test_actual_rigid_h2_scan_retains_native_energy_and_artifact_hashes(
     directory = tmp_path / "out"
     result = provider.execute_handoff(handoff_path=source, output_directory=directory)
     assert result["status"] == "completed"
+    assert result["scan_relaxation_mode"] == "rigid_fragment_com_not_relaxed_barrier"
+    assert (
+        result["result"]["scan_relaxation_mode"]
+        == "rigid_fragment_com_not_relaxed_barrier"
+    )
     points = result["result"]["points"]
     assert points[0]["energy_hartree"] == pytest.approx(-1.1167593074, abs=1e-8)
     assert points[1]["energy_hartree"] > points[0]["energy_hartree"]
@@ -286,8 +303,10 @@ def test_actual_h2_lowdin_wiberg_density_charge_and_immutable_matrices(
     directory = tmp_path / "out"
     result = provider.execute_handoff(handoff_path=source, output_directory=directory)
     assert result["status"] == "completed"
+    assert result["population_convention"] == "lowdin_orthogonalized_ao_not_nao_not_nbo"
     data = result["result"]
     assert data["analysis_kind"] == "wiberg_lowdin"
+    assert data["population_convention"] == "lowdin_orthogonalized_ao_not_nao_not_nbo"
     assert data["bonds"][0]["value"] == pytest.approx(1.0, abs=1e-10)
     assert data["charges_e"] == pytest.approx([0.0, 0.0], abs=1e-10)
     assert data["validation"]["density_trace"] == pytest.approx(2.0, abs=1e-7)
@@ -488,6 +507,14 @@ def _independent_pair_checks(result, directory):
     data = result["result"]
     assert data["schema_version"] == "cochem.wiberg-nao/1"
     assert data["analysis_kind"] == "wiberg_nao"
+    assert (
+        result["population_convention"]
+        == "pyscf_natural_ao_wiberg_pair_descriptors_not_lowdin_not_npa_not_nbo"
+    )
+    assert (
+        data["population_convention"]
+        == "pyscf_natural_ao_wiberg_pair_descriptors_not_lowdin_not_npa_not_nbo"
+    )
     assert data["engine"] == "pyscf" and data["engine_version"] == "2.14.0"
     assert not {"charges_e", "populations_e", "npa", "nbo", "e2"}.intersection(data)
     assert data["validation"]["diagnostic_cutoffs"] is None

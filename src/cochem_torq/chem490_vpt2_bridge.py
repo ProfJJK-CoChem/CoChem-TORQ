@@ -157,6 +157,355 @@ class SpyfyGeomHandoffPacket(_StrictModel):
     constants_profile: str = CONSTANTS_PROFILE
 
 
+class PyscfMethodSpec(_StrictModel):
+    """Parsed, fail-closed PySCF electronic-structure method specification."""
+
+    requested_method: str
+    canonical_method: str
+    is_dft: bool
+    xc: str | None = None
+    dispersion: Literal["d3bj", "d4"] | None = None
+    nlc: Literal["vv10"] | None = None
+    dft_grid_level: int | None = None
+    nlc_grid_level: int | None = None
+
+
+_SUPPORTED_DFT_XC: dict[str, str] = {
+    "b3lyp": "b3lyp",
+    "r2scan": "r2scan",
+    "pbe": "pbe",
+    "pbe0": "pbe0",
+    "tpss": "tpss",
+}
+_SUPPORTED_VV10_XC: dict[str, str] = {
+    "wb97x-v": "wb97x-v",
+    "wb97x_v": "wb97x-v",
+    "wb97m-v": "wb97m-v",
+    "wb97m_v": "wb97m-v",
+    "b97m-v": "b97m-v",
+    "b97m_v": "b97m-v",
+}
+_SUPPORTED_DISPERSION_SUFFIXES: dict[str, Literal["d3bj", "d4"]] = {
+    "-d3bj": "d3bj",
+    "-d4": "d4",
+}
+_KNOWN_UNSUPPORTED_DISP_TOKENS: tuple[str, ...] = (
+    "-d3zero",
+    "-d3(0)",
+    "-d3(bj)",
+    "-d3m",
+    "-d3mbj",
+    "-d3",
+    "-d2",
+    "-d4s",
+    "-nl",
+    "-vv10",
+    "-mbd",
+    "-ts",
+    "-vdw",
+    "-disp",
+)
+
+
+def _parse_pyscf_method(
+    method: str,
+    *,
+    dft_grid_level: int = 4,
+    nlc_grid_level: int = 2,
+) -> PyscfMethodSpec:
+    """Parse a clean PySCF method label; fail closed on unsupported tokens or G7."""
+    if not isinstance(method, str) or not method.strip():
+        raise ValueError("Method label must be a non-empty string.")
+    if isinstance(dft_grid_level, bool) or not isinstance(dft_grid_level, int):
+        raise ValueError("dft_grid_level must be an integer.")
+    if isinstance(nlc_grid_level, bool) or not isinstance(nlc_grid_level, int):
+        raise ValueError("nlc_grid_level must be an integer.")
+
+    raw = method.strip()
+    lowered = raw.lower()
+
+    if lowered in {"rhf", "hf"}:
+        return PyscfMethodSpec(
+            requested_method=raw,
+            canonical_method="rhf",
+            is_dft=False,
+        )
+
+    if dft_grid_level < 4:
+        raise ValueError(
+            f"DFT dft_grid_level must be >= 4 (got {dft_grid_level}; "
+            "PySCF default level 3 is forbidden for torsional PES scans)."
+        )
+
+    # Check VV10 NLC functionals first (Guard G7 forbids combining NLC with disp)
+    if lowered in _SUPPORTED_VV10_XC:
+        if nlc_grid_level < 2:
+            raise ValueError(
+                f"VV10 nlc_grid_level must be >= 2 (got {nlc_grid_level})."
+            )
+        canonical_xc = _SUPPORTED_VV10_XC[lowered]
+        return PyscfMethodSpec(
+            requested_method=raw,
+            canonical_method=canonical_xc,
+            is_dft=True,
+            xc=canonical_xc,
+            dispersion=None,
+            nlc="vv10",
+            dft_grid_level=dft_grid_level,
+            nlc_grid_level=nlc_grid_level,
+        )
+
+    for vv10_alias in _SUPPORTED_VV10_XC:
+        if lowered.startswith(f"{vv10_alias}-"):
+            suffix = lowered[len(vv10_alias) :]
+            raise ValueError(
+                f"Guard G7 violation: cannot combine VV10 nonlocal correlation "
+                f"functional {vv10_alias!r} with empirical dispersion suffix "
+                f"{suffix!r} (nlc + disp double-counts dispersion)."
+            )
+
+    # Parse supported empirical dispersion suffixes (-d3bj, -d4)
+    dispersion: Literal["d3bj", "d4"] | None = None
+    base_xc = lowered
+    for suffix, disp_code in _SUPPORTED_DISPERSION_SUFFIXES.items():
+        if lowered.endswith(suffix):
+            base_xc = lowered[: -len(suffix)]
+            dispersion = disp_code
+            break
+
+    if dispersion is None:
+        for bad_suffix in _KNOWN_UNSUPPORTED_DISP_TOKENS:
+            if lowered.endswith(bad_suffix):
+                raise ValueError(
+                    f"Unsupported dispersion token {bad_suffix!r} in method "
+                    f"{method!r}; supported dispersion suffixes are '-d3bj' "
+                    "and '-d4' (or intrinsic VV10 functionals wb97x-v / "
+                    "wb97m-v / b97m-v). Refusing to silently strip dispersion."
+                )
+
+    if base_xc in {"rhf", "hf"}:
+        raise ValueError(
+            f"Empirical dispersion {dispersion!r} is not supported on "
+            f"Hartree-Fock method {method!r}."
+        )
+
+    if base_xc in _SUPPORTED_VV10_XC:
+        raise ValueError(
+            f"Guard G7 violation: cannot combine VV10 nonlocal correlation "
+            f"functional {base_xc!r} with empirical dispersion {dispersion!r} "
+            "(nlc + disp double-counts dispersion)."
+        )
+
+    if base_xc not in _SUPPORTED_DFT_XC:
+        raise ValueError(
+            f"Unsupported PySCF torsional-scan method {method!r}. Supported: "
+            "'rhf', bare/D3BJ/D4 forms of "
+            f"{sorted(_SUPPORTED_DFT_XC)}, or VV10 functionals "
+            f"{sorted(set(_SUPPORTED_VV10_XC.values()))}."
+        )
+
+    canonical_xc = _SUPPORTED_DFT_XC[base_xc]
+    canonical_method = (
+        f"{canonical_xc}-{dispersion}" if dispersion is not None else canonical_xc
+    )
+    return PyscfMethodSpec(
+        requested_method=raw,
+        canonical_method=canonical_method,
+        is_dft=True,
+        xc=canonical_xc,
+        dispersion=dispersion,
+        nlc=None,
+        dft_grid_level=dft_grid_level,
+        nlc_grid_level=None,
+    )
+
+
+def _observed_dispersion_model(mf: Any) -> str | None:
+    """Return the active empirical dispersion label on a PySCF SCF object."""
+    native = getattr(mf, "_cochem_dispersion_model", None)
+    if isinstance(native, str) and native.strip():
+        return native.strip().lower()
+    raw_disp = getattr(mf, "disp", None)
+    if isinstance(raw_disp, str) and raw_disp.strip():
+        return raw_disp.strip().lower()
+    return None
+
+
+def _apply_dftd4_to_scf(mf: Any) -> Any:
+    """Attach authentic DFT-D4 energy + analytical gradients to a PySCF SCF object."""
+    try:
+        from dftd4.pyscf import energy as d4_energy
+    except ImportError:
+        d4_energy = None
+
+    if d4_energy is not None:
+        wrapped: Any = d4_energy(mf)
+        if getattr(wrapped, "with_dftd4", None) is not None:
+            wrapped.with_dftd4.stdout = wrapped.mol.stdout
+        wrapped._cochem_dispersion_model = "d4"
+        return wrapped
+
+    try:
+        import pyscf.dispersion as _pyscf_dispersion  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "Authentic DFT-D4 backend ('dftd4.pyscf' or 'pyscf.dispersion') is "
+            "required for D4 dispersion; refusing to silently drop dispersion."
+        ) from exc
+    mf.disp = "d4"
+    mf._cochem_dispersion_model = "d4"
+    return mf
+
+
+def _apply_dftd3_bj_to_scf(mf: Any, xc: str) -> Any:
+    """Attach authentic DFT-D3(BJ) energy and gradients to a PySCF SCF object."""
+    import importlib
+
+    dftd3_iface: Any = None
+    try:
+        dftd3_iface = importlib.import_module("dftd3.interface")
+    except ImportError:
+        dftd3_iface = None
+
+    if dftd3_iface is not None:
+        from pyscf import gto, lib
+
+        # Fail closed immediately if the functional has no tabulated D3(BJ) parameters
+        damping_param = dftd3_iface.RationalDampingParam(method=xc, atm=False)
+
+        class _NativeDFTD3BJ:
+            def __init__(self, mol: Any, param: Any) -> None:
+                self.mol = mol
+                self.param = param
+                self.edisp: float | None = None
+                self.grads: np.ndarray[Any, Any] | None = None
+
+            def kernel(self) -> tuple[float, np.ndarray[Any, Any]]:
+                numbers = np.asarray(
+                    [gto.charge(sym) for sym in self.mol.elements], dtype=np.int32
+                )
+                positions_bohr = np.asarray(
+                    self.mol.atom_coords(unit="Bohr"), dtype=np.float64
+                )
+                res = dftd3_iface.DispersionModel(
+                    numbers, positions_bohr
+                ).get_dispersion(self.param, grad=True)
+                edisp = float(res["energy"])
+                grads = np.asarray(res["gradient"], dtype=np.float64)
+                self.edisp = edisp
+                self.grads = grads
+                return edisp, grads
+
+            def reset(self, mol: Any) -> _NativeDFTD3BJ:
+                if mol is not None:
+                    self.mol = mol
+                return self
+
+        def _wrap_d3_grad(mfgrad: Any) -> Any:
+            base_grad_cls = mfgrad.__class__
+
+            class _DFTD3BJGrad(base_grad_cls):  # type: ignore[valid-type,misc]
+                def grad_nuc(
+                    self, mol: Any = None, atmlst: Any = None
+                ) -> np.ndarray[Any, Any]:
+                    nuc_g = np.asarray(
+                        base_grad_cls.grad_nuc(self, mol, atmlst), dtype=np.float64
+                    )
+                    with_d3 = getattr(self.base, "with_dftd3", None)
+                    if with_d3 is not None:
+                        if mol is not None and mol is not with_d3.mol:
+                            with_d3.reset(mol)
+                        _, disp_g = with_d3.kernel()
+                        if atmlst is not None:
+                            disp_g = disp_g[np.asarray(atmlst, dtype=int)]
+                        nuc_g = nuc_g + disp_g
+                    return nuc_g
+
+            wrapped_grad: Any = _DFTD3BJGrad.__new__(_DFTD3BJGrad)
+            wrapped_grad.__dict__.update(mfgrad.__dict__)
+            return wrapped_grad
+
+        base_scf_cls = mf.__class__
+
+        class _DFTD3BJSCF(base_scf_cls):  # type: ignore[valid-type,misc]
+            def __init__(self, method: Any, with_dftd3: _NativeDFTD3BJ) -> None:
+                self.__dict__.update(method.__dict__)
+                self.with_dftd3 = with_dftd3
+                self._cochem_dispersion_model = "d3bj"
+                self._keys.update(["with_dftd3", "_cochem_dispersion_model"])
+
+            def energy_nuc(self) -> float:
+                enuc = float(base_scf_cls.energy_nuc(self))
+                if self.with_dftd3 is not None:
+                    edisp, _ = self.with_dftd3.kernel()
+                    self.scf_summary["dispersion"] = edisp
+                    enuc += edisp
+                return enuc
+
+            def reset(self, mol: Any = None) -> Any:
+                if self.with_dftd3 is not None and mol is not None:
+                    self.with_dftd3.reset(mol)
+                return base_scf_cls.reset(self, mol)
+
+            def nuc_grad_method(self) -> Any:
+                return _wrap_d3_grad(base_scf_cls.nuc_grad_method(self))
+
+            Gradients = lib.alias(nuc_grad_method, alias_name="Gradients")
+
+        return _DFTD3BJSCF(mf, _NativeDFTD3BJ(mf.mol, damping_param))
+
+    try:
+        import pyscf.dispersion as _pyscf_dispersion  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "Authentic DFT-D3(BJ) backend ('dftd3' or 'pyscf.dispersion') is "
+            "required for D3(BJ) dispersion; refusing to silently drop dispersion."
+        ) from exc
+    mf.disp = "d3bj"
+    mf._cochem_dispersion_model = "d3bj"
+    return mf
+
+
+def _build_pyscf_scf(
+    mol: Any,
+    method: str,
+    *,
+    dft_grid_level: int = 4,
+    nlc_grid_level: int = 2,
+    conv_tol: float = 1e-10,
+) -> Any:
+    """Build a PySCF SCF/KS object with explicit DFT grids, dispersion, and Guard G7."""
+    from pyscf import dft, scf
+
+    spec = _parse_pyscf_method(
+        method,
+        dft_grid_level=dft_grid_level,
+        nlc_grid_level=nlc_grid_level,
+    )
+    is_open_shell = bool(getattr(mol, "spin", 0))
+    mf: Any
+    if not spec.is_dft:
+        mf = scf.UHF(mol) if is_open_shell else scf.RHF(mol)
+    else:
+        mf = dft.UKS(mol) if is_open_shell else dft.RKS(mol)
+        assert spec.xc is not None
+        assert spec.dft_grid_level is not None
+        mf.xc = spec.xc
+        mf.grids.level = spec.dft_grid_level
+        if spec.nlc is not None and spec.dispersion is not None:
+            raise ValueError("Guard G7 violation: cannot set both mf.nlc and mf.disp.")
+        if spec.nlc is not None:
+            assert spec.nlc_grid_level is not None
+            mf.nlc = spec.nlc
+            mf.nlcgrids.level = spec.nlc_grid_level
+        if spec.dispersion == "d4":
+            mf = _apply_dftd4_to_scf(mf)
+        elif spec.dispersion == "d3bj":
+            mf = _apply_dftd3_bj_to_scf(mf, spec.xc)
+    mf.conv_tol = conv_tol
+    return mf
+
+
 class TorsionalScanPoint(_StrictModel):
     """Single relaxed constrained-optimization point on a 1D torsional PES."""
 
@@ -189,7 +538,24 @@ class RelaxedTorsionalScanReceipt(_StrictModel):
     optimizer: Literal["geomeTRIC"] = "geomeTRIC"
     optimizer_version: str
     dihedral_atom_indices_0based: tuple[int, int, int, int]
+    signed_dihedral: bool = False
+    dft_grid_level: int | None = None
+    nlc_grid_level: int | None = None
+    dispersion_applied: str | None = None
+    nlc_applied: str | None = None
+    scan_direction: Literal["forward", "reverse", "bidirectional"] = "forward"
+    grid_extrema_not_refined_stationary_points: bool = True
+    stationary_point_caveat: str = (
+        "Grid extrema are constrained 1D scan points, not separately refined "
+        "unconstrained stationary points (minima or transition states) verified "
+        "by Hessian eigenvalues."
+    )
     points: tuple[TorsionalScanPoint, ...]
+    reverse_points: tuple[TorsionalScanPoint, ...] | None = None
+    max_hysteresis_hartree: float | None = None
+    max_hysteresis_cm1: float | None = None
+    max_hysteresis_kcal_mol: float | None = None
+    hysteresis_detected: bool | None = None
     min_energy_hartree: float
     equilibrium_dihedral_deg: float
     cis_barrier_cm1: float | None
@@ -716,7 +1082,7 @@ def export_spyfy_geom_handoff(
 
 
 def _dihedral_degrees(
-    coords: np.ndarray,
+    coords: np.ndarray[Any, Any],
     indices: tuple[int, int, int, int],
 ) -> float:
     """Compute signed dihedral angle in degrees in (-180, 180]."""
@@ -754,119 +1120,38 @@ def _build_h2o2_geometry(
     return [h1, o1, o2, h2]
 
 
-def run_relaxed_1d_torsional_scan(
-    *,
-    molecule_id: str = "H2O2",
-    dihedral_angles_deg: Sequence[float] = (
-        0.0,
-        15.0,
-        30.0,
-        45.0,
-        60.0,
-        75.0,
-        90.0,
-        105.0,
-        120.0,
-        135.0,
-        150.0,
-        165.0,
-        180.0,
-    ),
-    method: Literal["rhf", "b3lyp"] = "rhf",
-    basis: str = "6-31g*",
-    charge: int = 0,
-    multiplicity: int = 1,
-    output_json: str | Path | None = None,
-) -> RelaxedTorsionalScanReceipt:
-    """Run a genuine PySCF + geomeTRIC relaxed 1D torsional PES scan on H2O2.
+def _set_h2o2_dihedral(
+    coords: np.ndarray[Any, Any],
+    target_dihedral_deg: float,
+    indices: tuple[int, int, int, int] = (0, 1, 2, 3),
+) -> list[tuple[float, float, float]]:
+    """Rotate atom indices[3] around the indices[1]->indices[2] bond to target_deg."""
+    arr = np.asarray(coords, dtype=np.float64).copy()
+    current_deg = _dihedral_degrees(arr, indices)
+    delta_rad = math.radians(target_dihedral_deg - current_deg)
+    origin = arr[indices[2]]
+    axis = arr[indices[2]] - arr[indices[1]]
+    axis_norm = float(np.linalg.norm(axis))
+    if axis_norm < 1e-12:
+        raise ValueError("Degenerate central bond axis for dihedral rotation.")
+    k = axis / axis_norm
+    v = arr[indices[3]] - origin
+    cos_t = math.cos(delta_rad)
+    sin_t = math.sin(delta_rad)
+    v_rot = v * cos_t + np.cross(k, v) * sin_t + k * float(np.dot(k, v)) * (1.0 - cos_t)
+    arr[indices[3]] = origin + v_rot
+    return [(float(row[0]), float(row[1]), float(row[2])) for row in arr]
 
-    Every grid point executes a real constrained geometry optimization in
-    PySCF + geomeTRIC with the H-O-O-H dihedral frozen at the target angle.
-    Zero mocks, zero interpolated/fabricated points.
-    """
-    import geometric
-    import pyscf
-    from pyscf import dft, gto, scf
-    from pyscf.geomopt.geometric_solver import optimize
 
-    if not dihedral_angles_deg:
-        raise ValueError("At least one dihedral angle is required for a 1D scan.")
-
-    symbols = ("H", "O", "O", "H")
-    dihedral_idx = (0, 1, 2, 3)
-    raw_points: list[dict[str, Any]] = []
-
-    with tempfile.TemporaryDirectory(prefix="torq_torsion_scan_") as tmp_dir:
-        tmp_root = Path(tmp_dir)
-        for idx, target_deg in enumerate(dihedral_angles_deg):
-            coords = _build_h2o2_geometry(float(target_deg))
-            atom_spec = [(sym, xyz) for sym, xyz in zip(symbols, coords, strict=True)]
-            mol = gto.M(
-                atom=atom_spec,
-                basis=basis,
-                charge=charge,
-                spin=multiplicity - 1,
-                unit="Angstrom",
-                verbose=0,
-            )
-            mf: Any
-            if method == "rhf":
-                mf = scf.RHF(mol)
-            else:
-                mf = dft.RKS(mol)
-                mf.xc = "b3lyp"
-            mf.conv_tol = 1e-10
-
-            # geomeTRIC uses 1-based atom indices for $set dihedral constraints
-            constraint_file = tmp_root / f"constraints_{idx:02d}.txt"
-            constraint_file.write_text(
-                f"$set\ndihedral 1 2 3 4 {float(target_deg):.6f}\n",
-                encoding="utf-8",
-            )
-            log_path = tmp_root / f"geom_{idx:02d}.log"
-            mol_opt = optimize(
-                mf,
-                constraints=str(constraint_file),
-                log=str(log_path),
-                maxsteps=60,
-                qccnv=True,
-            )
-
-            # Recompute authenticated SCF energy at the converged relaxed geometry
-            mf_final: Any
-            if method == "rhf":
-                mf_final = scf.RHF(mol_opt)
-            else:
-                mf_final = dft.RKS(mol_opt)
-                mf_final.xc = "b3lyp"
-            mf_final.conv_tol = 1e-10
-            energy_eh = float(mf_final.kernel())
-            if not bool(mf_final.converged) or not math.isfinite(energy_eh):
-                raise RuntimeError(
-                    f"SCF failed to converge at dihedral {target_deg} deg."
-                )
-
-            opt_coords_ang = np.asarray(
-                mol_opt.atom_coords(unit="Angstrom"), dtype=np.float64
-            )
-            achieved_deg = abs(_dihedral_degrees(opt_coords_ang, dihedral_idx))
-            geom_tuple = tuple(
-                (float(row[0]), float(row[1]), float(row[2])) for row in opt_coords_ang
-            )
-            raw_points.append(
-                {
-                    "index": idx,
-                    "target_dihedral_deg": float(target_deg),
-                    "achieved_dihedral_deg": achieved_deg,
-                    "energy_hartree": energy_eh,
-                    "scf_converged": True,
-                    "geometry_angstrom": geom_tuple,
-                }
-            )
-
+def _points_from_raw(
+    raw_points: Sequence[dict[str, Any]],
+) -> tuple[
+    tuple[TorsionalScanPoint, ...],
+    float,
+    dict[str, Any],
+]:
     min_energy = min(pt["energy_hartree"] for pt in raw_points)
     min_point = min(raw_points, key=lambda pt: pt["energy_hartree"])
-
     points: list[TorsionalScanPoint] = []
     for pt in raw_points:
         rel_eh = pt["energy_hartree"] - min_energy
@@ -892,6 +1177,349 @@ def run_relaxed_1d_torsional_scan(
                 point_sha256=_sha256_bytes(_canonical_json_bytes(digest_payload)),
             )
         )
+    return tuple(points), min_energy, min_point
+
+
+def _format_geometric_dihedral_constraint(
+    dihedral_idx: tuple[int, int, int, int],
+    target_deg: float,
+    *,
+    atom_count: int | None = None,
+) -> str:
+    """Format a 1-based geomeTRIC ``$set dihedral`` constraint from 0-based indices."""
+    if len(dihedral_idx) != 4 or any(
+        isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in dihedral_idx
+    ):
+        raise ValueError(
+            "dihedral_idx must contain 4 non-negative 0-based integer atom indices."
+        )
+    if len(set(dihedral_idx)) != 4:
+        raise ValueError(
+            f"dihedral_idx must contain 4 distinct atom indices; got {dihedral_idx!r}."
+        )
+    if atom_count is not None and any(i >= atom_count for i in dihedral_idx):
+        raise ValueError(
+            f"dihedral_idx {dihedral_idx!r} exceeds atom_count={atom_count}."
+        )
+    if isinstance(target_deg, bool) or not math.isfinite(float(target_deg)):
+        raise ValueError(f"target_deg must be finite; got {target_deg!r}.")
+    i1, j1, k1, m1 = (idx + 1 for idx in dihedral_idx)
+    return f"$set\ndihedral {i1} {j1} {k1} {m1} {float(target_deg):.6f}\n"
+
+
+def _periodic_dihedral_error_deg(
+    achieved_deg: float,
+    target_deg: float,
+    *,
+    allow_mirror: bool = True,
+) -> float:
+    """Compute minimal periodic dihedral angular error in degrees in [0, 180]."""
+    if not (math.isfinite(achieved_deg) and math.isfinite(target_deg)):
+        raise ValueError("Dihedral angles must be finite.")
+    delta = abs(achieved_deg - target_deg) % 360.0
+    error = min(delta, 360.0 - delta)
+    if allow_mirror:
+        mirror_delta = abs(achieved_deg + target_deg) % 360.0
+        error = min(error, min(mirror_delta, 360.0 - mirror_delta))
+    return float(error)
+
+
+def _check_dihedral_constraint_deviation(
+    achieved_deg: float,
+    target_deg: float,
+    *,
+    max_error_deg: float = 1.0,
+    pass_label: str = "fwd",
+    allow_mirror: bool = True,
+) -> float:
+    """Fail closed if the achieved dihedral deviates beyond max_error_deg."""
+    if (
+        isinstance(max_error_deg, bool)
+        or not math.isfinite(max_error_deg)
+        or max_error_deg <= 0.0
+    ):
+        raise ValueError("max_error_deg must be finite and positive.")
+    error_deg = _periodic_dihedral_error_deg(
+        achieved_deg,
+        target_deg,
+        allow_mirror=allow_mirror,
+    )
+    if error_deg > max_error_deg:
+        raise RuntimeError(
+            f"Constrained dihedral deviated by {error_deg:.4f} deg > "
+            f"{max_error_deg:.4f} deg (target={target_deg:.4f} deg, "
+            f"achieved={achieved_deg:.4f} deg, {pass_label} pass)."
+        )
+    return error_deg
+
+
+def run_relaxed_1d_torsional_scan(
+    *,
+    molecule_id: str = "H2O2",
+    dihedral_angles_deg: Sequence[float] = (
+        0.0,
+        15.0,
+        30.0,
+        45.0,
+        60.0,
+        75.0,
+        90.0,
+        105.0,
+        120.0,
+        135.0,
+        150.0,
+        165.0,
+        180.0,
+    ),
+    dihedral_atom_indices_0based: tuple[int, int, int, int] = (0, 1, 2, 3),
+    method: str = "rhf",
+    basis: str = "6-31g*",
+    charge: int = 0,
+    multiplicity: int = 1,
+    dft_grid_level: int = 4,
+    nlc_grid_level: int = 2,
+    bidirectional: bool = False,
+    hysteresis_threshold_kcal_mol: float = 0.1,
+    dihedral_tolerance_deg: float = 1.0,
+    signed_dihedral: bool = False,
+    maxsteps: int = 60,
+    output_json: str | Path | None = None,
+) -> RelaxedTorsionalScanReceipt:
+    """Run a genuine PySCF + geomeTRIC relaxed 1D torsional PES scan on H2O2.
+
+    Every grid point executes a real constrained geometry optimization in
+    PySCF + geomeTRIC with the H-O-O-H dihedral frozen at the target angle.
+    DFT methods enforce explicit grids (level >= 4), full moving-grid gradient
+    response, explicit empirical dispersion (``d3bj`` / ``d4``) or VV10 NLC
+    (``nlc="vv10"``, ``nlcgrids.level >= 2``) with Guard G7 forbidding
+    ``nlc + disp``. Set ``signed_dihedral=True`` for chiral targets where
+    mirror-image dihedrals ``±phi`` are non-equivalent (disables mirror-angle
+    equivalence and preserves signed ``achieved_dihedral_deg``). Zero mocks,
+    zero interpolated/fabricated points.
+    """
+    if not dihedral_angles_deg:
+        raise ValueError("At least one dihedral angle is required for a 1D scan.")
+    if (
+        isinstance(hysteresis_threshold_kcal_mol, bool)
+        or not math.isfinite(hysteresis_threshold_kcal_mol)
+        or hysteresis_threshold_kcal_mol <= 0.0
+    ):
+        raise ValueError("hysteresis_threshold_kcal_mol must be finite and positive.")
+    if (
+        isinstance(dihedral_tolerance_deg, bool)
+        or not math.isfinite(dihedral_tolerance_deg)
+        or dihedral_tolerance_deg <= 0.0
+    ):
+        raise ValueError("dihedral_tolerance_deg must be finite and positive.")
+    if not isinstance(signed_dihedral, bool):
+        raise ValueError("signed_dihedral must be a boolean.")
+    if isinstance(maxsteps, bool) or not isinstance(maxsteps, int) or maxsteps < 1:
+        raise ValueError("maxsteps must be a positive integer.")
+
+    symbols = ("H", "O", "O", "H")
+    dihedral_idx = dihedral_atom_indices_0based
+    # Validate dihedral_idx and target angles up front before importing PySCF.
+    for angle in dihedral_angles_deg:
+        _format_geometric_dihedral_constraint(
+            dihedral_idx, float(angle), atom_count=len(symbols)
+        )
+
+    spec = _parse_pyscf_method(
+        method,
+        dft_grid_level=dft_grid_level,
+        nlc_grid_level=nlc_grid_level,
+    )
+
+    import geometric
+    import pyscf
+    from pyscf import gto
+    from pyscf.geomopt import geometric_solver
+
+    angles = [float(angle) for angle in dihedral_angles_deg]
+
+    def _run_pass(
+        pass_angles: Sequence[float],
+        *,
+        pass_label: str,
+        tmp_root: Path,
+        sequential_seed: bool,
+        initial_coords: np.ndarray[Any, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        pass_points: list[dict[str, Any]] = []
+        prev_coords = initial_coords
+        for idx, target_deg in enumerate(pass_angles):
+            if sequential_seed and prev_coords is not None:
+                coords = _set_h2o2_dihedral(prev_coords, target_deg, dihedral_idx)
+            else:
+                coords = _build_h2o2_geometry(target_deg)
+            atom_spec = [(sym, xyz) for sym, xyz in zip(symbols, coords, strict=True)]
+            mol = gto.M(
+                atom=atom_spec,
+                basis=basis,
+                charge=charge,
+                spin=multiplicity - 1,
+                unit="Angstrom",
+                verbose=0,
+            )
+            mf = _build_pyscf_scf(
+                mol,
+                spec.canonical_method,
+                dft_grid_level=dft_grid_level,
+                nlc_grid_level=nlc_grid_level,
+                conv_tol=1e-10,
+            )
+            opt_target: Any = mf
+            if spec.is_dft:
+                grad = mf.nuc_grad_method()
+                grad.grid_response = True
+                opt_target = grad
+
+            # geomeTRIC uses 1-based atom indices for $set dihedral constraints
+            constraint_file = tmp_root / f"constraints_{pass_label}_{idx:02d}.txt"
+            constraint_file.write_text(
+                _format_geometric_dihedral_constraint(
+                    dihedral_idx,
+                    target_deg,
+                    atom_count=len(symbols),
+                ),
+                encoding="utf-8",
+            )
+            log_path = tmp_root / f"geom_{pass_label}_{idx:02d}.log"
+            conv, mol_opt = geometric_solver.kernel(
+                opt_target,
+                assert_convergence=False,
+                constraints=str(constraint_file),
+                log=str(log_path),
+                maxsteps=maxsteps,
+                qccnv=True,
+            )
+            if not bool(conv):
+                raise RuntimeError(
+                    "geomeTRIC constrained optimization failed to converge at "
+                    f"dihedral {target_deg} deg ({pass_label} pass, "
+                    f"maxsteps={maxsteps})."
+                )
+
+            # Recompute authenticated SCF energy at the converged relaxed geometry
+            mf_final = _build_pyscf_scf(
+                mol_opt,
+                spec.canonical_method,
+                dft_grid_level=dft_grid_level,
+                nlc_grid_level=nlc_grid_level,
+                conv_tol=1e-10,
+            )
+            energy_eh = float(mf_final.kernel())
+            if not bool(mf_final.converged) or not math.isfinite(energy_eh):
+                raise RuntimeError(
+                    f"SCF failed to converge at dihedral {target_deg} deg "
+                    f"({pass_label} pass)."
+                )
+            if spec.is_dft and int(mf_final.grids.level) != spec.dft_grid_level:
+                raise RuntimeError(
+                    f"Observed PySCF DFT grid level {mf_final.grids.level} != "
+                    f"required {spec.dft_grid_level}."
+                )
+            if spec.nlc is not None and (
+                str(mf_final.nlc).lower() != spec.nlc
+                or int(mf_final.nlcgrids.level) != spec.nlc_grid_level
+            ):
+                raise RuntimeError(
+                    f"Observed PySCF NLC settings ({mf_final.nlc!r}, "
+                    f"level={mf_final.nlcgrids.level}) mismatch required "
+                    f"({spec.nlc!r}, level={spec.nlc_grid_level})."
+                )
+            if spec.dispersion is not None:
+                disp_energy = mf_final.scf_summary.get("dispersion")
+                if (
+                    _observed_dispersion_model(mf_final) != spec.dispersion
+                    or disp_energy is None
+                    or not math.isfinite(float(disp_energy))
+                ):
+                    raise RuntimeError(
+                        f"Expected empirical dispersion {spec.dispersion!r} was not "
+                        f"applied during SCF for {spec.canonical_method!r}."
+                    )
+
+            opt_coords_ang = np.asarray(
+                mol_opt.atom_coords(unit="Angstrom"), dtype=np.float64
+            )
+            prev_coords = opt_coords_ang
+            signed_achieved_deg = _dihedral_degrees(opt_coords_ang, dihedral_idx)
+            _check_dihedral_constraint_deviation(
+                signed_achieved_deg,
+                target_deg,
+                max_error_deg=dihedral_tolerance_deg,
+                pass_label=pass_label,
+                allow_mirror=not signed_dihedral,
+            )
+            achieved_deg = (
+                signed_achieved_deg if signed_dihedral else abs(signed_achieved_deg)
+            )
+            geom_tuple = tuple(
+                (float(row[0]), float(row[1]), float(row[2])) for row in opt_coords_ang
+            )
+            pass_points.append(
+                {
+                    "index": idx,
+                    "target_dihedral_deg": target_deg,
+                    "achieved_dihedral_deg": achieved_deg,
+                    "energy_hartree": energy_eh,
+                    "scf_converged": True,
+                    "geometry_angstrom": geom_tuple,
+                }
+            )
+        return pass_points
+
+    with tempfile.TemporaryDirectory(prefix="torq_torsion_scan_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        raw_points = _run_pass(
+            angles,
+            pass_label="fwd",
+            tmp_root=tmp_root,
+            sequential_seed=bidirectional,
+        )
+        raw_reverse_points: list[dict[str, Any]] | None = None
+        if bidirectional:
+            seed_last = np.asarray(
+                raw_points[-1]["geometry_angstrom"], dtype=np.float64
+            )
+            raw_reverse_points = _run_pass(
+                list(reversed(angles)),
+                pass_label="rev",
+                tmp_root=tmp_root,
+                sequential_seed=True,
+                initial_coords=seed_last,
+            )
+
+    points, min_energy, min_point = _points_from_raw(raw_points)
+    reverse_points: tuple[TorsionalScanPoint, ...] | None = None
+    max_hysteresis_eh: float | None = None
+    max_hysteresis_cm1: float | None = None
+    max_hysteresis_kcal: float | None = None
+    hysteresis_detected: bool | None = None
+
+    if raw_reverse_points is not None:
+        reverse_points, _, _ = _points_from_raw(raw_reverse_points)
+        fwd_by_target = {round(pt.target_dihedral_deg, 6): pt for pt in points}
+        diffs_eh = [
+            abs(
+                rev.energy_hartree
+                - fwd_by_target[round(rev.target_dihedral_deg, 6)].energy_hartree
+            )
+            for rev in reverse_points
+            if round(rev.target_dihedral_deg, 6) in fwd_by_target
+        ]
+        max_hysteresis_eh = max(diffs_eh) if diffs_eh else 0.0
+        max_hysteresis_cm1 = max_hysteresis_eh * HARTREE_TO_CM1
+        max_hysteresis_kcal = max_hysteresis_eh * HARTREE_TO_KCAL_MOL
+        hysteresis_detected = max_hysteresis_kcal > hysteresis_threshold_kcal_mol
+
+    if bidirectional:
+        scan_direction: Literal["forward", "reverse", "bidirectional"] = "bidirectional"
+    elif len(angles) >= 2 and all(a > b for a, b in zip(angles, angles[1:])):
+        scan_direction = "reverse"
+    else:
+        scan_direction = "forward"
 
     cis_pt = next((p for p in points if math.isclose(p.target_dihedral_deg, 0.0)), None)
     trans_pt = next(
@@ -902,6 +1530,11 @@ def run_relaxed_1d_torsional_scan(
 
     geo_version = str(getattr(geometric, "__version__", "unknown"))
     pyscf_version = str(getattr(pyscf, "__version__", "unknown"))
+    caveat_text = (
+        "Grid extrema are constrained 1D scan points, not separately refined "
+        "unconstrained stationary points (minima or transition states) verified "
+        "by Hessian eigenvalues."
+    )
 
     receipt_core = {
         "schema_version": SCAN_SCHEMA,
@@ -910,14 +1543,31 @@ def run_relaxed_1d_torsional_scan(
         "symbols": list(symbols),
         "charge": charge,
         "multiplicity": multiplicity,
-        "method": method,
+        "method": spec.canonical_method,
         "basis": basis,
         "engine": "pyscf",
         "engine_version": pyscf_version,
         "optimizer": "geomeTRIC",
         "optimizer_version": geo_version,
         "dihedral_atom_indices_0based": list(dihedral_idx),
+        "signed_dihedral": signed_dihedral,
+        "dft_grid_level": spec.dft_grid_level,
+        "nlc_grid_level": spec.nlc_grid_level,
+        "dispersion_applied": spec.dispersion,
+        "nlc_applied": spec.nlc,
+        "scan_direction": scan_direction,
+        "grid_extrema_not_refined_stationary_points": True,
+        "stationary_point_caveat": caveat_text,
         "points": [p.model_dump(mode="json") for p in points],
+        "reverse_points": (
+            [p.model_dump(mode="json") for p in reverse_points]
+            if reverse_points is not None
+            else None
+        ),
+        "max_hysteresis_hartree": max_hysteresis_eh,
+        "max_hysteresis_cm1": max_hysteresis_cm1,
+        "max_hysteresis_kcal_mol": max_hysteresis_kcal,
+        "hysteresis_detected": hysteresis_detected,
         "min_energy_hartree": min_energy,
         "equilibrium_dihedral_deg": min_point["achieved_dihedral_deg"],
         "cis_barrier_cm1": cis_pt.relative_energy_cm1 if cis_pt is not None else None,
@@ -941,12 +1591,25 @@ def run_relaxed_1d_torsional_scan(
         symbols=symbols,
         charge=charge,
         multiplicity=multiplicity,
-        method=method,
+        method=spec.canonical_method,
         basis=basis,
         engine_version=pyscf_version,
         optimizer_version=geo_version,
         dihedral_atom_indices_0based=dihedral_idx,
-        points=tuple(points),
+        signed_dihedral=signed_dihedral,
+        dft_grid_level=spec.dft_grid_level,
+        nlc_grid_level=spec.nlc_grid_level,
+        dispersion_applied=spec.dispersion,
+        nlc_applied=spec.nlc,
+        scan_direction=scan_direction,
+        grid_extrema_not_refined_stationary_points=True,
+        stationary_point_caveat=caveat_text,
+        points=points,
+        reverse_points=reverse_points,
+        max_hysteresis_hartree=max_hysteresis_eh,
+        max_hysteresis_cm1=max_hysteresis_cm1,
+        max_hysteresis_kcal_mol=max_hysteresis_kcal,
+        hysteresis_detected=hysteresis_detected,
         min_energy_hartree=min_energy,
         equilibrium_dihedral_deg=min_point["achieved_dihedral_deg"],
         cis_barrier_cm1=cis_pt.relative_energy_cm1 if cis_pt is not None else None,
@@ -985,6 +1648,7 @@ __all__ = [
     "SCAN_SCHEMA",
     "DipoleComponents",
     "OrcaVpt2RotationalRecord",
+    "PyscfMethodSpec",
     "QuarticDistortionConstants",
     "RelaxedTorsionalScanReceipt",
     "RotationalTriple",
@@ -992,6 +1656,11 @@ __all__ = [
     "TorsionalScanPoint",
     "VibrationalCorrectionTriple",
     "ZpveSummary",
+    "_build_pyscf_scf",
+    "_check_dihedral_constraint_deviation",
+    "_format_geometric_dihedral_constraint",
+    "_parse_pyscf_method",
+    "_periodic_dihedral_error_deg",
     "export_spyfy_geom_handoff",
     "parse_orca_vpt2_rotational_constants",
     "run_relaxed_1d_torsional_scan",
