@@ -417,7 +417,7 @@ def _apply_dftd3_bj_to_scf(mf: Any, xc: str) -> Any:
                             with_d3.reset(mol)
                         _, disp_g = with_d3.kernel()
                         if atmlst is not None:
-                            disp_g = disp_g[atmlst]
+                            disp_g = disp_g[np.asarray(atmlst, dtype=int)]
                         nuc_g = nuc_g + disp_g
                     return nuc_g
 
