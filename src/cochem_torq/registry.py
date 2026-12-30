@@ -9,8 +9,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .capabilities import CapabilityRecord, CapabilityTuple
 
-from .domain import digest
-
 _BASE: dict[str, Any] = {
     "engine": "PySCF",
     "engine_version": "2.14.0",
@@ -88,9 +86,31 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "engine": "TORQ/PySCF research",
         "method": "revdsd-pbep86-d4",
         "basis": "jun-cc-pVTZ",
+        "dispersion": "d4",
+        "dispersion_version": "3.7.0",
         "availability": "documented",
         "runnable": False,
         "products": [],
+        "derivatives": {
+            "gradient": "unavailable_for_gks_double_hybrid",
+            "hessian": "unavailable",
+            "analytic_coverage": (
+                "HF-reference spin-scaled PT2 analytic first-derivative "
+                "milestone only; GKS/double-hybrid analytic orbital-response "
+                "gradients and Hessians remain unavailable."
+            ),
+            "numerical_derivative_protocol": (
+                "two_step_centered_difference_of_complete_energy_unqualified"
+            ),
+        },
+        "numerical": {
+            "dft_grid_level": 5,
+            "scf_energy_tolerance": 1e-12,
+            "scf_gradient_tolerance": 1e-8,
+            "hessian_step_bohr": None,
+            "gradient_steps_bohr": None,
+            "check_stability": True,
+        },
         "reason": (
             "Activation requires primary-source D4 recipe "
             "verification, independent energy comparison, "
@@ -108,6 +128,7 @@ for identifier, name, family in (
     ("mp2-cc-pvdz-validation", "mp2", "F06"),
 ):
     correlated = name == "mp2"
+    hessian_step = 0.005 if correlated else 0.002
     _PROFILES[identifier] = {
         **deepcopy(_BASE),
         "id": identifier,
@@ -134,11 +155,16 @@ for identifier, name, family in (
         "derivatives": {
             "gradient": "analytic",
             "hessian": "centered_difference_of_analytic_gradient",
+            "gradient_grid_response": not correlated,
+            "hessian_two_step_bohr": [hessian_step, hessian_step / 2],
         },
         "harmonic_symmetry_relative_tolerance": 1e-5,
         "numerical": {
             **_BASE["numerical"],
-            "hessian_step_bohr": 0.002 if not correlated else 0.005,
+            **({} if correlated else {"dft_grid_level": 4}),
+            "hessian_step_bohr": hessian_step,
+            "hessian_convergence_tolerance": 5e-5,
+            "hessian_symmetry_tolerance": 5e-6,
         },
         "qualification_evidence": (
             "benchmarks/generated/pyscf_cpu_qualification.json; "
@@ -275,6 +301,8 @@ def get_profile(identifier: str) -> dict[str, Any]:
             f"Unknown recipe {identifier!r}; "
             "historical row aliases require explicit mapping."
         )
+    from .domain import digest
+
     result = deepcopy(_PROFILES[identifier])
     result["recipe_sha256"] = digest(result)
     return result
@@ -579,6 +607,11 @@ for _open_identifier, _open_method, _open_dispersion, _open_label in (
         "method": _open_method,
         "basis": "sto-3g",
         "dispersion": _open_dispersion,
+        "derivatives": {
+            "gradient": "analytic",
+            "hessian": "unsupported",
+            "gradient_grid_response": _open_method != "hf",
+        },
         "citation": (
             "Native PySCF 2.14.0 unrestricted implementation; method and D4 "
             "references retained in authentic engine artifacts."

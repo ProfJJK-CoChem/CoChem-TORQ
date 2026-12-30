@@ -1368,6 +1368,7 @@ def _execute_admitted_request(
                 host_receipt["revision"],
                 acquired_host.lease_token,
             )
+            staging_abs = staging.resolve()
             process = subprocess.Popen(
                 [
                     sys.executable,
@@ -1375,10 +1376,11 @@ def _execute_admitted_request(
                     "cochem_torq.cli",
                     "_worker",
                     "--request",
-                    str(staging / "request.json"),
+                    str(staging_abs / "request.json"),
                     "--output-dir",
-                    str(staging),
+                    str(staging_abs),
                 ],
+                cwd=str(staging_abs),
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 env=environment,

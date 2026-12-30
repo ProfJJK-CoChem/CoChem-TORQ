@@ -979,6 +979,7 @@ def scientific_metadata() -> dict[str, Any]:
             "runtime_receipts": receipts,
             "engine": probe,
             "definition": PySCFBackend.capabilities(),
+            "scan_relaxation_mode": "rigid_fragment_com_not_relaxed_barrier",
             "scope": (
                 "Bounded rigid two-fragment mass-COM separation scan using "
                 "actual restricted native electronic energies; no "
@@ -990,6 +991,7 @@ def scientific_metadata() -> dict[str, Any]:
             "required_engines": ["pyscf"],
             "supported_engines": ["pyscf"],
             "runtime_receipts": receipts,
+            "population_convention": "lowdin_orthogonalized_ao_not_nao_not_nbo",
             "scope": (
                 "Wiberg indices and charges in the Löwdin orthogonalized AO"
                 " basis from the authenticated converged stable real "
@@ -1038,6 +1040,9 @@ def scientific_metadata() -> dict[str, Any]:
         "activation_status": "locally_validated"
         if _NAO_PROFILE_ACTIVATED
         else "experimental",
+        "population_convention": (
+            "pyscf_natural_ao_wiberg_pair_descriptors_not_lowdin_not_npa_not_nbo"
+        ),
         "scope": (
             "General-element all-electron closed-shell PySCF NAO-basis Wiberg "
             "pair descriptors supporting arbitrary periodic-table elements and "
@@ -1622,6 +1627,7 @@ def research_scan(handoff_path: Path, directory: Path) -> dict[str, Any]:
             "provider_sha256": hashlib.sha256(provider_path.read_bytes()).hexdigest(),
             "provider_distribution": "CoChem-TORQ",
             "provider_version": importlib.metadata.version("CoChem-TORQ"),
+            "scan_relaxation_mode": "rigid_fragment_com_not_relaxed_barrier",
             "scope": (
                 "Actual native electronic energies along a rigid "
                 "two-fragment mass-COM separation coordinate; "
@@ -1631,6 +1637,7 @@ def research_scan(handoff_path: Path, directory: Path) -> dict[str, Any]:
             ),
             "result": {
                 "schema_version": "cochem.torq-rigid-scan/1",
+                "scan_relaxation_mode": "rigid_fragment_com_not_relaxed_barrier",
                 "points": published_points,
                 "elements": elements,
                 "nuclides": symbols,
@@ -1888,6 +1895,7 @@ def wiberg_lowdin(handoff_path: Path, directory: Path) -> dict[str, Any]:
     analysis = {
         "schema_version": "cochem.wiberg-lowdin/1",
         "analysis_kind": "wiberg_lowdin",
+        "population_convention": "lowdin_orthogonalized_ao_not_nao_not_nbo",
         "atoms": symbols,
         "coordinates_angstrom": positions,
         "bonds": bonds,
@@ -1925,6 +1933,7 @@ def wiberg_lowdin(handoff_path: Path, directory: Path) -> dict[str, Any]:
         "input_sha256": record["artifact"]["sha256"],
         "provider_file": str(provider_path),
         "provider_sha256": hashlib.sha256(provider_path.read_bytes()).hexdigest(),
+        "population_convention": analysis["population_convention"],
         "scope": analysis["scope"],
         "result": {
             **analysis,
@@ -2308,6 +2317,9 @@ def _wiberg_nao_checked(
     analysis = {
         "schema_version": "cochem.wiberg-nao/1",
         "analysis_kind": "wiberg_nao",
+        "population_convention": (
+            "pyscf_natural_ao_wiberg_pair_descriptors_not_lowdin_not_npa_not_nbo"
+        ),
         "profile": _NAO_PROFILE,
         "engine": "pyscf",
         "engine_version": algorithm["engine_version"],
@@ -2345,6 +2357,7 @@ def _wiberg_nao_checked(
         "input_sha256": record["artifact"]["sha256"],
         "provider_file": str(Path(__file__).resolve()),
         "provider_sha256": source_before,
+        "population_convention": analysis["population_convention"],
         "scope": analysis["scope"],
         "result": {
             **analysis,
