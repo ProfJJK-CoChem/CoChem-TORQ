@@ -427,9 +427,19 @@ def prepare_monomer_spec(
     charge: int = 0,
     multiplicity: int = 1,
     linear_tol: float = 1e-6,
+    linear_perp_tol: float = 1e-12,
     sym_tol: float = 1e-3,
 ) -> MonomerSpec:
-    """Build canonical local frame ``(u_x, u_y, u_z=e_a)`` and detect exact point group."""
+    """Build canonical local frame ``(u_x, u_y, u_z=e_a)`` and detect exact point group.
+
+    All monomers are transformed by a pure proper rotation ``R in SO(3)`` without
+    projecting away transverse coordinates so internal pairwise bond lengths
+    remain rigidly invariant to ``< 1e-12 A`` for linear, near-linear, and
+    nonlinear geometries alike. A monomer is classified as ``"linear"`` only
+    when both its smallest inertia ratio ``I_a / max(I_c, 1) <= linear_tol``
+    and its maximum perpendicular distance from ``e_a`` satisfies
+    ``max_perp <= linear_perp_tol`` (default ``1e-12 A``).
+    """
     norm_syms = tuple(_normalize_symbol(s) for s in symbols)
     coords = np.asarray(coords_angstrom, dtype=np.float64)
     if coords.ndim != 2 or coords.shape[1] != 3 or coords.shape[0] != len(norm_syms):
@@ -464,11 +474,13 @@ def prepare_monomer_spec(
     pframe = build_principal_frame(coords, masses=masses)
     moments = pframe.moments
     scale_i = max(float(moments[2]), 1.0)
+    u_z = pframe.e_a / float(np.linalg.norm(pframe.e_a))
+    perp_vecs = rel - np.outer(rel @ u_z, u_z)
+    max_perp = float(np.max(np.linalg.norm(perp_vecs, axis=1)))
 
-    if float(moments[0]) <= linear_tol * scale_i:
-        # Linear rotor: u_z = e_a is the exact molecular line axis.
-        u_z = pframe.e_a / float(np.linalg.norm(pframe.e_a))
-        # Deterministic perpendicular axes u_x, u_y with u_x x u_y = u_z
+    if max_perp <= linear_perp_tol and float(moments[0]) <= linear_tol * scale_i:
+        # Strictly collinear linear rotor: pure SO(3) rotation onto u_z = e_a
+        # without projecting/zeroing transverse coordinates (|x|, |y| <= linear_perp_tol).
         cardinals = (
             np.array([1.0, 0.0, 0.0], dtype=np.float64),
             np.array([0.0, 1.0, 0.0], dtype=np.float64),
@@ -481,9 +493,6 @@ def prepare_monomer_spec(
         u_y = u_y / float(np.linalg.norm(u_y))
         canon_axes = np.vstack([u_x, u_y, u_z])
         canon_coords = rel @ canon_axes.T
-        # Zero numerical transverse noise strictly on linear axis (<1e-12 A)
-        canon_coords[:, 0] = 0.0
-        canon_coords[:, 1] = 0.0
 
         ident = np.eye(3, dtype=np.float64)
         c2_x = np.diag([1.0, -1.0, -1.0])
@@ -510,7 +519,8 @@ def prepare_monomer_spec(
             moments_amu_a2=moments.copy(),
         )
 
-    # Nonlinear rotor: cyclic permutation (u_x, u_y, u_z) = (e_b, e_c, e_a) keeps det == +1.
+    # Nonlinear rotor (including slightly bent near-linear geometries with max_perp > linear_perp_tol):
+    # cyclic permutation (u_x, u_y, u_z) = (e_b, e_c, e_a) keeps det == +1 with exact rigid distances.
     canon_axes = np.vstack([pframe.e_b, pframe.e_c, pframe.e_a])
     if float(np.linalg.det(canon_axes)) < 0.0:  # pragma: no cover - defensive
         canon_axes[1] *= -1.0
@@ -521,6 +531,11 @@ def prepare_monomer_spec(
         or abs(float(moments[1] - moments[2])) <= 1e-5 * scale_i
     )
     rotor_cls: RotorClass = "symmetric_top" if is_sym_top else "asymmetric_top"
+
+    # Scale symmetry tolerance below the true transverse extent on slightly bent
+    # near-linear molecules so bend-breaking reflections/C2 rotations are not
+    # falsely accepted as exact symmetries.
+    eff_sym_tol = min(sym_tol, 0.1 * max_perp) if max_perp > 0.0 else sym_tol
 
     ident = np.eye(3, dtype=np.float64)
     c2_candidates = (
@@ -533,8 +548,8 @@ def prepare_monomer_spec(
         np.diag([-1.0, 1.0, 1.0]),  # sigma_yz
         np.diag([1.0, 1.0, -1.0]),  # sigma_xy
     )
-    c2_found = [op for op in c2_candidates if _is_atom_symmetry(canon_coords, norm_syms, op, tol=sym_tol)]
-    mirrors_found = [op for op in mirror_candidates if _is_atom_symmetry(canon_coords, norm_syms, op, tol=sym_tol)]
+    c2_found = [op for op in c2_candidates if _is_atom_symmetry(canon_coords, norm_syms, op, tol=eff_sym_tol)]
+    mirrors_found = [op for op in mirror_candidates if _is_atom_symmetry(canon_coords, norm_syms, op, tol=eff_sym_tol)]
 
     if len(c2_found) >= 1 and len(mirrors_found) >= 2:
         pg = "C2v"
@@ -545,7 +560,7 @@ def prepare_monomer_spec(
 
     proper_list = [ident, *c2_found]
     improper_op: np.ndarray | None = mirrors_found[0] if mirrors_found else None
-    if improper_op is None and _is_atom_symmetry(canon_coords, norm_syms, -ident, tol=sym_tol):
+    if improper_op is None and _is_atom_symmetry(canon_coords, norm_syms, -ident, tol=eff_sym_tol):
         improper_op = -ident
 
     return MonomerSpec(
@@ -669,12 +684,36 @@ def _recover_monomer_rotation(canon_coords: np.ndarray, rel_lab_coords: np.ndarr
     # Exact Kabsch/Procrustes SO(3) alignment (works for planar and 3D nonlinear rotors).
     cov = rel_lab_coords.T @ canon_coords
     u_mat, s_vals, vt_mat = np.linalg.svd(cov)
-    if s_vals[1] < 1e-10:
+    if s_vals[1] >= 1e-10:
+        # If planar (s_vals[2] ~ 0), enforce det(R) == +1 by flipping last singular vector.
+        d_sign = 1.0 if float(np.linalg.det(u_mat @ vt_mat)) >= 0.0 else -1.0
+        return u_mat @ np.diag([1.0, 1.0, d_sign]) @ vt_mat
+
+    # Slightly bent near-linear monomer fallback: SVD directly on canon_coords
+    # keeps singular values linear in transverse displacement (avoiding squaring
+    # small transverse bends in rel_lab_coords.T @ canon_coords).
+    u_c, s_c, vt_c = np.linalg.svd(canon_coords, full_matrices=False)
+    if s_c.size < 2 or s_c[1] < 1e-13:
         raise ValueError(f"Rank-deficient coordinates for nonlinear monomer {monomer.name!r}.")
-    # If planar (s_vals[2] ~ 0), enforce det(R) == +1 by flipping last singular vector.
-    d_sign = 1.0 if float(np.linalg.det(u_mat @ vt_mat)) >= 0.0 else -1.0
-    rot = u_mat @ np.diag([1.0, 1.0, d_sign]) @ vt_mat
-    return rot
+    v_c = vt_c.T.copy()
+    if float(np.linalg.det(v_c)) < 0.0:
+        v_c[:, 2] *= -1.0
+        if u_c.shape[1] >= 3:
+            u_c[:, 2] *= -1.0
+    w0 = (rel_lab_coords.T @ u_c[:, 0]) / float(s_c[0])
+    w0_norm = float(np.linalg.norm(w0))
+    if w0_norm < 1e-12:
+        raise ValueError(f"Degenerate primary axis for nonlinear monomer {monomer.name!r}.")
+    w0 = w0 / w0_norm
+    w1_raw = (rel_lab_coords.T @ u_c[:, 1]) / float(s_c[1])
+    w1 = w1_raw - float(np.dot(w1_raw, w0)) * w0
+    w1_norm = float(np.linalg.norm(w1))
+    if w1_norm < 1e-12:
+        raise ValueError(f"Degenerate secondary axis for nonlinear monomer {monomer.name!r}.")
+    w1 = w1 / w1_norm
+    w2 = np.cross(w0, w1)
+    w2 = w2 / float(np.linalg.norm(w2))
+    return np.column_stack([w0, w1, w2]) @ v_c.T
 
 
 def cartesian_to_jacobi_6d(

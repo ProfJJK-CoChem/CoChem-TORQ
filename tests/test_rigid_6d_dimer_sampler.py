@@ -353,3 +353,128 @@ def test_f3_abc_2d_slice_export_json_and_multiframe_xyz(tmp_path: Path) -> None:
             assert f"matrix={MATRIX_VERSION_ID}" in comment
             assert f"orca={ORCA_VERSION}" in comment
             assert "target=S02_HCOOH_OCS" in comment
+
+
+@pytest.mark.parametrize(
+    ("label", "ocs_coords", "expect_low_inertia_ratio"),
+    [
+        (
+            "ocs_transverse_1e-3",
+            np.array([[0.0, 0.0, -1.1578], [1.0e-3, 0.0, 0.0], [0.0, 0.0, 1.5601]], dtype=np.float64),
+            True,
+        ),
+        (
+            "ocs_transverse_1e-4",
+            np.array([[0.0, 0.0, -1.1578], [1.0e-4, 0.0, 0.0], [0.0, 0.0, 1.5601]], dtype=np.float64),
+            True,
+        ),
+        (
+            "ocs_transverse_1e-5",
+            np.array([[0.0, 0.0, -1.1578], [1.0e-5, 0.0, 0.0], [0.0, 0.0, 1.5601]], dtype=np.float64),
+            True,
+        ),
+        (
+            "ocs_bent_0.1deg",
+            np.array(
+                [
+                    [0.0, 0.0, -1.1578],
+                    [0.0, 0.0, 0.0],
+                    [1.5601 * math.sin(math.radians(0.1)), 0.0, 1.5601 * math.cos(math.radians(0.1))],
+                ],
+                dtype=np.float64,
+            ),
+            True,
+        ),
+        (
+            "ocs_bent_0.5deg",
+            np.array(
+                [
+                    [0.0, 0.0, -1.1578],
+                    [0.0, 0.0, 0.0],
+                    [1.5601 * math.sin(math.radians(0.5)), 0.0, 1.5601 * math.cos(math.radians(0.5))],
+                ],
+                dtype=np.float64,
+            ),
+            False,
+        ),
+    ],
+)
+def test_near_linear_bent_triatomic_preserves_rigid_bond_lengths_without_projection(
+    label: str,
+    ocs_coords: np.ndarray,
+    expect_low_inertia_ratio: bool,
+) -> None:
+    """Slightly bent OCS (including I_a/I_c < 1e-6) must NEVER project onto z or distort bonds."""
+    bent_ocs = prepare_monomer_spec(label, ("O", "C", "S"), ocs_coords)
+    inertia_ratio = float(bent_ocs.moments_amu_a2[0]) / max(float(bent_ocs.moments_amu_a2[2]), 1.0)
+    if expect_low_inertia_ratio:
+        assert inertia_ratio < 1e-6
+
+    # Must stay nonlinear Cs (not projected to linear C_inf_v or falsely promoted to C2v)
+    assert bent_ocs.is_linear is False
+    assert bent_ocs.point_group == "Cs"
+
+    # Canonical local coordinates must preserve exact pairwise distances (< 1e-12 A)
+    ref_d = _pairwise_distances(ocs_coords)
+    canon_d = _pairwise_distances(bent_ocs.canon_coords_angstrom)
+    assert float(np.max(np.abs(canon_d - ref_d))) < 1e-12
+
+    # Stratified dimer sampling must preserve exact internal bond lengths across every pose
+    h2 = make_h2_monomer()
+    sampler = Rigid6DDimerSampler(h2, bent_ocs, target_id=f"H2_{label}", vdw_scale=0.65)
+    assert sampler.active_dofs == ("R", "theta1", "theta2", "phi2", "chi")
+    pts, _ = sampler.sample_stratified(
+        n_samples=16,
+        r_bounds=(3.2, 5.4),
+        n_r_strata=4,
+        method="sobol",
+        seed=20270490,
+    )
+    assert len(pts) == 16
+    for pt in pts:
+        pose_d = _pairwise_distances(pt.coords_b_angstrom)
+        assert float(np.max(np.abs(pose_d - ref_d))) < 1e-12
+
+    # Symmetry canonicalization and inverse transform must preserve exact geometry
+    q_test = Jacobi6DCoord(
+        r_angstrom=4.15,
+        theta1_deg=58.0,
+        theta2_deg=114.0,
+        phi2_deg=237.5,
+        chi_deg=291.0,
+    )
+    xa, xb = jacobi_6d_to_cartesian(q_test, h2, bent_ocs)
+    assert float(np.max(np.abs(_pairwise_distances(xb) - ref_d))) < 1e-12
+
+    q_canon = canonicalize_jacobi_6d(q_test, h2, bent_ocs)
+    np.testing.assert_allclose(
+        _sorted_distance_spectrum(xa, xb),
+        _sorted_distance_spectrum(*jacobi_6d_to_cartesian(q_canon, h2, bent_ocs)),
+        atol=1e-12,
+    )
+
+    q_rec = cartesian_to_jacobi_6d(xa, xb, h2, bent_ocs)
+    assert abs(q_rec.r_angstrom - q_test.r_angstrom) < 1e-12
+    assert abs(q_rec.theta1_deg - q_test.theta1_deg) < 1e-8
+    assert abs(q_rec.theta2_deg - q_test.theta2_deg) < 1e-8
+    assert abs(q_rec.phi2_deg - q_test.phi2_deg) < 1e-7
+    assert abs(q_rec.chi_deg - q_test.chi_deg) < 1e-8
+
+
+def test_strictly_collinear_rotated_ocs_remains_linear_with_zero_projection_drift() -> None:
+    """Arbitrarily 3D-rotated exact linear OCS stays linear with |x|,|y| <= 1e-12 and < 1e-12 drift."""
+    rot_3d = np.array(
+        [
+            [0.36, -0.48, 0.80],
+            [0.80, 0.60, 0.00],
+            [-0.48, 0.64, 0.60],
+        ],
+        dtype=np.float64,
+    )
+    raw = np.array([[0.0, 0.0, -1.1578], [0.0, 0.0, 0.0], [0.0, 0.0, 1.5601]], dtype=np.float64) @ rot_3d.T
+    ocs = prepare_monomer_spec("OCS_rot", ("O", "C", "S"), raw)
+    assert ocs.is_linear is True
+    assert ocs.rotor_class == "linear"
+    assert ocs.point_group == "C_inf_v"
+    assert float(np.max(np.abs(ocs.canon_coords_angstrom[:, :2]))) <= 1e-12
+    assert float(np.max(np.abs(_pairwise_distances(ocs.canon_coords_angstrom) - _pairwise_distances(raw)))) < 1e-12
