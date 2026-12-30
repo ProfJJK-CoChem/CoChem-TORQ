@@ -255,7 +255,10 @@ def _rot_z(deg: float) -> np.ndarray:
 
 def _zyz_matrix(alpha_deg: float, beta_deg: float, gamma_deg: float) -> np.ndarray:
     """Active ZYZ Euler rotation matrix R_z(alpha) @ R_y(beta) @ R_z(gamma)."""
-    return _rot_z(alpha_deg) @ _rot_y(beta_deg) @ _rot_z(gamma_deg)
+    return np.asarray(
+        _rot_z(alpha_deg) @ _rot_y(beta_deg) @ _rot_z(gamma_deg),
+        dtype=np.float64,
+    )
 
 
 def _wrap_deg_360(angle_deg: float, tol: float = 1e-11) -> float:
@@ -381,7 +384,7 @@ def _apply_internal_torsion(
                     + np.cross(u, vec) * s
                     + u * float(np.dot(u, vec)) * (1.0 - c)
                 )
-            return out
+            return np.asarray(out, dtype=np.float64)
 
         cand_pos = _rotate_with_angle(delta_deg)
         err_pos = abs(
@@ -414,7 +417,7 @@ def _apply_internal_torsion(
 
     # Re-center COM at origin so intermolecular R_COM remains exact to < 1e-14 A.
     com = compute_com(coords, masses)
-    return coords - com
+    return np.asarray(coords - com, dtype=np.float64)
 
 
 # ---------------------------------------------------------------------------
@@ -746,7 +749,10 @@ def _recover_monomer_rotation(
     if s_vals[1] >= 1e-10:
         # If planar (s_vals[2] ~ 0), enforce det(R) == +1 by flipping last vector.
         d_sign = 1.0 if float(np.linalg.det(u_mat @ vt_mat)) >= 0.0 else -1.0
-        return u_mat @ np.diag([1.0, 1.0, d_sign]) @ vt_mat
+        return np.asarray(
+            u_mat @ np.diag([1.0, 1.0, d_sign]) @ vt_mat,
+            dtype=np.float64,
+        )
 
     # Slightly bent near-linear monomer fallback: SVD directly on canon_coords
     # keeps singular values linear in transverse displacement (avoiding squaring
@@ -778,7 +784,7 @@ def _recover_monomer_rotation(
     w1 = w1 / w1_norm
     w2 = np.cross(w0, w1)
     w2 = w2 / float(np.linalg.norm(w2))
-    return np.column_stack([w0, w1, w2]) @ v_c.T
+    return np.asarray(np.column_stack([w0, w1, w2]) @ v_c.T, dtype=np.float64)
 
 
 def cartesian_to_jacobi_6d(

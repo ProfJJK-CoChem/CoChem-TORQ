@@ -68,35 +68,35 @@ class PrincipalFrame:
 
     @property
     def e_a(self) -> np.ndarray:
-        return self.axes[0]
+        return np.asarray(self.axes[0], dtype=np.float64)
 
     @property
     def e_b(self) -> np.ndarray:
-        return self.axes[1]
+        return np.asarray(self.axes[1], dtype=np.float64)
 
     @property
     def e_c(self) -> np.ndarray:
-        return self.axes[2]
+        return np.asarray(self.axes[2], dtype=np.float64)
 
     def lab_to_frame(self, coords: np.ndarray) -> np.ndarray:
         """Transform point(s) from lab Cartesian coordinates to the a-b-c frame."""
         arr = np.asarray(coords, dtype=np.float64)
-        return (arr - self.com) @ self.axes.T
+        return np.asarray((arr - self.com) @ self.axes.T, dtype=np.float64)
 
     def frame_to_lab(self, coords_frame: np.ndarray) -> np.ndarray:
         """Transform point(s) from the a-b-c frame back to lab Cartesian coordinates."""
         arr = np.asarray(coords_frame, dtype=np.float64)
-        return arr @ self.axes + self.com
+        return np.asarray(arr @ self.axes + self.com, dtype=np.float64)
 
     def vec_lab_to_frame(self, vec: np.ndarray) -> np.ndarray:
         """Rotate displacement vector(s) from lab coordinates to the a-b-c frame."""
         arr = np.asarray(vec, dtype=np.float64)
-        return arr @ self.axes.T
+        return np.asarray(arr @ self.axes.T, dtype=np.float64)
 
     def vec_frame_to_lab(self, vec_frame: np.ndarray) -> np.ndarray:
         """Rotate displacement vector(s) from the a-b-c frame to lab coordinates."""
         arr = np.asarray(vec_frame, dtype=np.float64)
-        return arr @ self.axes
+        return np.asarray(arr @ self.axes, dtype=np.float64)
 
 
 @dataclass(frozen=True)
@@ -194,7 +194,10 @@ def compute_com(coords: np.ndarray, masses: np.ndarray) -> np.ndarray:
     """Compute center of mass (shape (3,)) in Angstroms."""
     coords_arr, masses_arr = _validate_coords_and_masses(coords, masses)
     total_mass = float(np.sum(masses_arr))
-    return (masses_arr[:, None] * coords_arr).sum(axis=0) / total_mass
+    return np.asarray(
+        (masses_arr[:, None] * coords_arr).sum(axis=0) / total_mass,
+        dtype=np.float64,
+    )
 
 
 def compute_inertia_tensor(
@@ -502,7 +505,7 @@ def place_partner_at_com_coords(
         phi_com_deg=phi_com_deg,
         frame_a=frame_a,
     )
-    return rel_b + target_com_lab
+    return np.asarray(rel_b + target_com_lab, dtype=np.float64)
 
 
 def check_interatomic_clash(
