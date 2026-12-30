@@ -991,8 +991,6 @@ def test_actual_general_element_nao_wiberg_hf_and_n2(tmp_path):
 
 @pytest.mark.real_engine
 def test_actual_nbo7_orca_handoff_and_standalone_gennbo(tmp_path):
-    if not provider.probe_nbo7()["available"]:
-        pytest.skip("Native NBO 7 binaries are not installed on this host.")
     h2o_xyz = (
         "3\nWater for authentic NBO 7 verification\n"
         "O 0.0 0.0 0.0\n"
@@ -1013,6 +1011,22 @@ def test_actual_nbo7_orca_handoff_and_standalone_gennbo(tmp_path):
     )
     out_dir = tmp_path / "nbo_out"
     res = provider.execute_handoff(handoff_path=source, output_directory=out_dir)
+    if not provider.probe_nbo7()["available"]:
+        assert res["status"] == "unavailable"
+        assert res["operation"] == "nbo_analysis"
+        assert res["result"] is None
+        assert isinstance(res["reason"], str) and bool(res["reason"].strip())
+        with pytest.raises(FileNotFoundError):
+            provider.run_nbo7_analysis(
+                symbols=["O", "H", "H"],
+                coordinates_angstrom=[
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.75716, 0.58626],
+                    [0.0, -0.75716, 0.58626],
+                ],
+                work_dir=tmp_path / "nbo_missing",
+            )
+        return
     assert res["status"] == "completed"
     assert res["operation"] == "nbo_analysis"
     data = res["result"]

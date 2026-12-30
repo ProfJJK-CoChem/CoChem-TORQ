@@ -1312,6 +1312,7 @@ def _set_h2o2_dihedral(
     arr[indices[3]] = origin + v_rot
     return [(float(row[0]), float(row[1]), float(row[2])) for row in arr]
 
+
 def _points_from_raw(
     raw_points: Sequence[dict[str, Any]],
 ) -> tuple[

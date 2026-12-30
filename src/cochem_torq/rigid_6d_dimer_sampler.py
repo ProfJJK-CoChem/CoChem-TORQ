@@ -23,12 +23,13 @@ monomer torsion ``tau_int`` (e.g., HCOOH O-H torsion for 6D ``S02 HCOOH···OCS
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
 import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Literal
 
 import numpy as np
 from scipy.stats import qmc
@@ -163,7 +164,7 @@ class MonomerSpec:
 
 @dataclass(frozen=True)
 class Jacobi6DCoord:
-    """Exact 6D monomer-COM Euler/Jacobi coordinates (angles in degrees, R in Angstrom)."""
+    """Exact 6D monomer-COM Euler/Jacobi coordinates (deg, R in Angstrom)."""
 
     r_angstrom: float
     theta1_deg: float = 0.0
@@ -187,7 +188,9 @@ class Jacobi6DCoord:
     def value_for(self, dof_name: str) -> float:
         mapping: dict[str, float | None] = self.as_dict()
         if dof_name not in mapping:
-            raise KeyError(f"Unknown DOF name {dof_name!r}; expected one of {_ALL_DOF_NAMES}.")
+            raise KeyError(
+                f"Unknown DOF name {dof_name!r}; expected one of {_ALL_DOF_NAMES}."
+            )
         val = mapping[dof_name]
         if val is None:
             raise ValueError(f"DOF {dof_name!r} is not active on this coordinate.")
@@ -226,7 +229,9 @@ class SampledDimerPoint:
     def geometry_sha256(self) -> str:
         lines = [
             f"{sym} {x:.10f} {y:.10f} {z:.10f}"
-            for sym, (x, y, z) in zip(self.symbols, self.dimer_coords_angstrom, strict=True)
+            for sym, (x, y, z) in zip(
+                self.symbols, self.dimer_coords_angstrom, strict=True
+            )
         ]
         return hashlib.sha256(("\n".join(lines) + "\n").encode("utf-8")).hexdigest()
 
@@ -260,8 +265,10 @@ def _wrap_deg_360(angle_deg: float, tol: float = 1e-11) -> float:
     return val
 
 
-def _extract_zyz_deg(rot: np.ndarray, *, pole_tol: float = 1e-10) -> tuple[float, float, float]:
-    """Extract (alpha_deg, beta_deg, gamma_deg) from an SO(3) matrix R = Rz(a) Ry(b) Rz(g)."""
+def _extract_zyz_deg(
+    rot: np.ndarray, *, pole_tol: float = 1e-10
+) -> tuple[float, float, float]:
+    """Extract (alpha, beta, gamma) in deg from SO(3) R = Rz(a) Ry(b) Rz(g)."""
     r = np.asarray(rot, dtype=np.float64)
     cos_b = float(np.clip(r[2, 2], -1.0, 1.0))
     beta = math.acos(cos_b)
@@ -282,10 +289,16 @@ def _extract_zyz_deg(rot: np.ndarray, *, pole_tol: float = 1e-10) -> tuple[float
         beta_deg = 0.0
     elif abs(beta_deg - 180.0) < 1e-11:
         beta_deg = 180.0
-    return (_wrap_deg_360(math.degrees(alpha)), beta_deg, _wrap_deg_360(math.degrees(gamma)))
+    return (
+        _wrap_deg_360(math.degrees(alpha)),
+        beta_deg,
+        _wrap_deg_360(math.degrees(gamma)),
+    )
 
 
-def _compute_dihedral_deg(coords: np.ndarray, indices: tuple[int, int, int, int]) -> float:
+def _compute_dihedral_deg(
+    coords: np.ndarray, indices: tuple[int, int, int, int]
+) -> float:
     i, j, k, m = indices
     b0 = coords[i] - coords[j]
     b1 = coords[k] - coords[j]
@@ -364,15 +377,37 @@ def _apply_internal_torsion(
             for idx in moving:
                 vec = coords[idx] - origin
                 out[idx] = origin + (
-                    vec * c + np.cross(u, vec) * s + u * float(np.dot(u, vec)) * (1.0 - c)
+                    vec * c
+                    + np.cross(u, vec) * s
+                    + u * float(np.dot(u, vec)) * (1.0 - c)
                 )
             return out
 
         cand_pos = _rotate_with_angle(delta_deg)
-        err_pos = abs(((_compute_dihedral_deg(cand_pos, spec.dihedral_indices) - target_tau_deg + 180.0) % 360.0) - 180.0)
+        err_pos = abs(
+            (
+                (
+                    _compute_dihedral_deg(cand_pos, spec.dihedral_indices)
+                    - target_tau_deg
+                    + 180.0
+                )
+                % 360.0
+            )
+            - 180.0
+        )
         if err_pos > 1e-6:
             cand_neg = _rotate_with_angle(-delta_deg)
-            err_neg = abs(((_compute_dihedral_deg(cand_neg, spec.dihedral_indices) - target_tau_deg + 180.0) % 360.0) - 180.0)
+            err_neg = abs(
+                (
+                    (
+                        _compute_dihedral_deg(cand_neg, spec.dihedral_indices)
+                        - target_tau_deg
+                        + 180.0
+                    )
+                    % 360.0
+                )
+                - 180.0
+            )
             coords = cand_neg if err_neg < err_pos else cand_pos
         else:
             coords = cand_pos
@@ -400,7 +435,7 @@ def _is_atom_symmetry(
     op: np.ndarray,
     tol: float = 1e-3,
 ) -> bool:
-    """Return True iff orthogonal matrix ``op`` maps every atom onto an identical element within tol."""
+    """Return True iff orthogonal ``op`` maps every atom onto same element."""
     transformed = canon_coords @ op.T
     used: set[int] = set()
     for i, sym_i in enumerate(symbols):
@@ -444,7 +479,8 @@ def prepare_monomer_spec(
     coords = np.asarray(coords_angstrom, dtype=np.float64)
     if coords.ndim != 2 or coords.shape[1] != 3 or coords.shape[0] != len(norm_syms):
         raise ValueError(
-            f"coords_angstrom must have shape ({len(norm_syms)}, 3), got {coords.shape}."
+            f"coords_angstrom must have shape ({len(norm_syms)}, 3), "
+            f"got {coords.shape}."
         )
     if not np.all(np.isfinite(coords)):
         raise ValueError("coords_angstrom must contain finite coordinates.")
@@ -480,7 +516,7 @@ def prepare_monomer_spec(
 
     if max_perp <= linear_perp_tol and float(moments[0]) <= linear_tol * scale_i:
         # Strictly collinear linear rotor: pure SO(3) rotation onto u_z = e_a
-        # without projecting/zeroing transverse coordinates (|x|, |y| <= linear_perp_tol).
+        # without projecting transverse coords (|x|, |y| <= linear_perp_tol).
         cardinals = (
             np.array([1.0, 0.0, 0.0], dtype=np.float64),
             np.array([0.0, 1.0, 0.0], dtype=np.float64),
@@ -519,8 +555,8 @@ def prepare_monomer_spec(
             moments_amu_a2=moments.copy(),
         )
 
-    # Nonlinear rotor (including slightly bent near-linear geometries with max_perp > linear_perp_tol):
-    # cyclic permutation (u_x, u_y, u_z) = (e_b, e_c, e_a) keeps det == +1 with exact rigid distances.
+    # Nonlinear rotor (including slightly bent near-linear with max_perp > tol):
+    # cyclic (u_x, u_y, u_z) = (e_b, e_c, e_a) keeps det == +1 and rigid lengths.
     canon_axes = np.vstack([pframe.e_b, pframe.e_c, pframe.e_a])
     if float(np.linalg.det(canon_axes)) < 0.0:  # pragma: no cover - defensive
         canon_axes[1] *= -1.0
@@ -544,12 +580,22 @@ def prepare_monomer_spec(
         np.diag([-1.0, -1.0, 1.0]),
     )
     mirror_candidates = (
-        np.diag([1.0, -1.0, 1.0]),  # sigma_xz (in-plane for planar molecules with u_y = e_c)
+        np.diag(
+            [1.0, -1.0, 1.0]
+        ),  # sigma_xz (in-plane for planar molecules with u_y = e_c)
         np.diag([-1.0, 1.0, 1.0]),  # sigma_yz
         np.diag([1.0, 1.0, -1.0]),  # sigma_xy
     )
-    c2_found = [op for op in c2_candidates if _is_atom_symmetry(canon_coords, norm_syms, op, tol=eff_sym_tol)]
-    mirrors_found = [op for op in mirror_candidates if _is_atom_symmetry(canon_coords, norm_syms, op, tol=eff_sym_tol)]
+    c2_found = [
+        op
+        for op in c2_candidates
+        if _is_atom_symmetry(canon_coords, norm_syms, op, tol=eff_sym_tol)
+    ]
+    mirrors_found = [
+        op
+        for op in mirror_candidates
+        if _is_atom_symmetry(canon_coords, norm_syms, op, tol=eff_sym_tol)
+    ]
 
     if len(c2_found) >= 1 and len(mirrors_found) >= 2:
         pg = "C2v"
@@ -560,7 +606,9 @@ def prepare_monomer_spec(
 
     proper_list = [ident, *c2_found]
     improper_op: np.ndarray | None = mirrors_found[0] if mirrors_found else None
-    if improper_op is None and _is_atom_symmetry(canon_coords, norm_syms, -ident, tol=eff_sym_tol):
+    if improper_op is None and _is_atom_symmetry(
+        canon_coords, norm_syms, -ident, tol=eff_sym_tol
+    ):
         improper_op = -ident
 
     return MonomerSpec(
@@ -591,8 +639,9 @@ def detect_active_dofs(
     - ``atom x linear`` -> 2D ``("R", "theta2")``
     - ``atom x asym`` -> 3D ``("R", "theta2", "phi2")``
     - ``linear x linear`` (e.g. ``H2···OCS``) -> 4D ``("R", "theta1", "theta2", "chi")``
-    - ``asym x linear`` (e.g. ``HCOOH···OCS``) -> 5D ``("R", "theta1", "phi1", "theta2", "chi")``
-      (or 6D with ``internal_torsion``: ``("R", "theta1", "phi1", "theta2", "chi", "tau_int")``)
+    - ``asym x linear`` (e.g. ``HCOOH···OCS``) -> 5D
+      ``("R", "theta1", "phi1", "theta2", "chi")`` (or 6D with
+      ``internal_torsion``: ``(..., "tau_int")``)
     - ``asym x asym`` (e.g. ``HCOOH···SO2``, ``HCOOH···H2S``) -> 6D
       ``("R", "theta1", "phi1", "theta2", "phi2", "chi")``
     """
@@ -631,15 +680,21 @@ def jacobi_6d_to_cartesian(
     the corresponding monomer is linear or monatomic.
     """
     if q.r_angstrom <= 0.0 or not math.isfinite(q.r_angstrom):
-        raise ValueError(f"r_angstrom must be finite and positive, got {q.r_angstrom!r}.")
+        raise ValueError(
+            f"r_angstrom must be finite and positive, got {q.r_angstrom!r}."
+        )
 
     local_a = monomer_a.canon_coords_angstrom
     local_b = monomer_b.canon_coords_angstrom
     if internal_torsion is not None and q.tau_int_deg is not None:
         if internal_torsion.monomer_index == 1:
-            local_a = _apply_internal_torsion(local_a, monomer_a.masses_amu, internal_torsion, q.tau_int_deg)
+            local_a = _apply_internal_torsion(
+                local_a, monomer_a.masses_amu, internal_torsion, q.tau_int_deg
+            )
         else:
-            local_b = _apply_internal_torsion(local_b, monomer_b.masses_amu, internal_torsion, q.tau_int_deg)
+            local_b = _apply_internal_torsion(
+                local_b, monomer_b.masses_amu, internal_torsion, q.tau_int_deg
+            )
 
     theta1 = 0.0 if monomer_a.is_atom else float(q.theta1_deg)
     phi1 = 0.0 if (monomer_a.is_atom or monomer_a.is_linear) else float(q.phi1_deg)
@@ -651,12 +706,16 @@ def jacobi_6d_to_cartesian(
     rot2 = _zyz_matrix(chi, theta2, phi2)
 
     coords_a = local_a @ rot1.T
-    coords_b = local_b @ rot2.T + np.array([0.0, 0.0, float(q.r_angstrom)], dtype=np.float64)
+    coords_b = local_b @ rot2.T + np.array(
+        [0.0, 0.0, float(q.r_angstrom)], dtype=np.float64
+    )
     return coords_a, coords_b
 
 
-def _recover_monomer_rotation(canon_coords: np.ndarray, rel_lab_coords: np.ndarray, monomer: MonomerSpec) -> np.ndarray:
-    """Recover exact SO(3) rotation R such that ``canon_coords @ R.T == rel_lab_coords``."""
+def _recover_monomer_rotation(
+    canon_coords: np.ndarray, rel_lab_coords: np.ndarray, monomer: MonomerSpec
+) -> np.ndarray:
+    """Recover exact SO(3) R such that ``canon_coords @ R.T == rel_lab_coords``."""
     if monomer.is_atom:
         return np.eye(3, dtype=np.float64)
     if monomer.is_linear:
@@ -681,11 +740,11 @@ def _recover_monomer_rotation(canon_coords: np.ndarray, rel_lab_coords: np.ndarr
         u_y = np.cross(u_z, u_x)
         return np.column_stack([u_x, u_y, u_z])
 
-    # Exact Kabsch/Procrustes SO(3) alignment (works for planar and 3D nonlinear rotors).
+    # Exact Kabsch/Procrustes SO(3) alignment (planar and 3D nonlinear rotors).
     cov = rel_lab_coords.T @ canon_coords
     u_mat, s_vals, vt_mat = np.linalg.svd(cov)
     if s_vals[1] >= 1e-10:
-        # If planar (s_vals[2] ~ 0), enforce det(R) == +1 by flipping last singular vector.
+        # If planar (s_vals[2] ~ 0), enforce det(R) == +1 by flipping last vector.
         d_sign = 1.0 if float(np.linalg.det(u_mat @ vt_mat)) >= 0.0 else -1.0
         return u_mat @ np.diag([1.0, 1.0, d_sign]) @ vt_mat
 
@@ -694,7 +753,9 @@ def _recover_monomer_rotation(canon_coords: np.ndarray, rel_lab_coords: np.ndarr
     # small transverse bends in rel_lab_coords.T @ canon_coords).
     u_c, s_c, vt_c = np.linalg.svd(canon_coords, full_matrices=False)
     if s_c.size < 2 or s_c[1] < 1e-13:
-        raise ValueError(f"Rank-deficient coordinates for nonlinear monomer {monomer.name!r}.")
+        raise ValueError(
+            f"Rank-deficient coordinates for nonlinear monomer {monomer.name!r}."
+        )
     v_c = vt_c.T.copy()
     if float(np.linalg.det(v_c)) < 0.0:
         v_c[:, 2] *= -1.0
@@ -703,13 +764,17 @@ def _recover_monomer_rotation(canon_coords: np.ndarray, rel_lab_coords: np.ndarr
     w0 = (rel_lab_coords.T @ u_c[:, 0]) / float(s_c[0])
     w0_norm = float(np.linalg.norm(w0))
     if w0_norm < 1e-12:
-        raise ValueError(f"Degenerate primary axis for nonlinear monomer {monomer.name!r}.")
+        raise ValueError(
+            f"Degenerate primary axis for nonlinear monomer {monomer.name!r}."
+        )
     w0 = w0 / w0_norm
     w1_raw = (rel_lab_coords.T @ u_c[:, 1]) / float(s_c[1])
     w1 = w1_raw - float(np.dot(w1_raw, w0)) * w0
     w1_norm = float(np.linalg.norm(w1))
     if w1_norm < 1e-12:
-        raise ValueError(f"Degenerate secondary axis for nonlinear monomer {monomer.name!r}.")
+        raise ValueError(
+            f"Degenerate secondary axis for nonlinear monomer {monomer.name!r}."
+        )
     w1 = w1 / w1_norm
     w2 = np.cross(w0, w1)
     w2 = w2 / float(np.linalg.norm(w2))
@@ -724,7 +789,7 @@ def cartesian_to_jacobi_6d(
     *,
     internal_torsion: InternalTorsionSpec | None = None,
 ) -> Jacobi6DCoord:
-    """Recover exact 6D Jacobi coordinates from arbitrary lab-frame dimer coordinates."""
+    """Recover exact 6D Jacobi coordinates from lab-frame dimer coordinates."""
     xa = np.asarray(coords_a, dtype=np.float64)
     xb = np.asarray(coords_b, dtype=np.float64)
     com_a = compute_com(xa, monomer_a.masses_amu)
@@ -741,10 +806,14 @@ def cartesian_to_jacobi_6d(
     if internal_torsion is not None:
         if internal_torsion.monomer_index == 1:
             tau_val = _compute_dihedral_deg(xa, internal_torsion.dihedral_indices)
-            canon_a = _apply_internal_torsion(canon_a, monomer_a.masses_amu, internal_torsion, tau_val)
+            canon_a = _apply_internal_torsion(
+                canon_a, monomer_a.masses_amu, internal_torsion, tau_val
+            )
         else:
             tau_val = _compute_dihedral_deg(xb, internal_torsion.dihedral_indices)
-            canon_b = _apply_internal_torsion(canon_b, monomer_b.masses_amu, internal_torsion, tau_val)
+            canon_b = _apply_internal_torsion(
+                canon_b, monomer_b.masses_amu, internal_torsion, tau_val
+            )
 
     rot1_lab = _recover_monomer_rotation(canon_a, xa - com_a, monomer_a)
     rot2_lab = _recover_monomer_rotation(canon_b, xb - com_b, monomer_b)
@@ -796,7 +865,7 @@ def _pair_rotations_to_jacobi(
     *,
     tau_int_deg: float | None = None,
 ) -> Jacobi6DCoord:
-    """Normalize a dimer orientation pair ``(rot1, rot2)`` to canonical ``alpha1 == 0`` Jacobi coords."""
+    """Normalize ``(rot1, rot2)`` to canonical ``alpha1 == 0`` Jacobi coords."""
     a1, th1, ph1 = _extract_zyz_deg(rot1)
     # Rotate entire dimer about z by -alpha1 so monomer 1 lies in the +x-z half-plane.
     if abs(a1) > 1e-11:
@@ -853,12 +922,21 @@ def _pair_rotations_to_jacobi(
 # ---------------------------------------------------------------------------
 
 
-def _monomers_identical(monomer_a: MonomerSpec, monomer_b: MonomerSpec, tol: float = 1e-6) -> bool:
+def _monomers_identical(
+    monomer_a: MonomerSpec, monomer_b: MonomerSpec, tol: float = 1e-6
+) -> bool:
     if monomer_a.symbols != monomer_b.symbols:
         return False
-    if monomer_a.charge != monomer_b.charge or monomer_a.multiplicity != monomer_b.multiplicity:
+    if (
+        monomer_a.charge != monomer_b.charge
+        or monomer_a.multiplicity != monomer_b.multiplicity
+    ):
         return False
-    return bool(np.allclose(monomer_a.canon_coords_angstrom, monomer_b.canon_coords_angstrom, atol=tol))
+    return bool(
+        np.allclose(
+            monomer_a.canon_coords_angstrom, monomer_b.canon_coords_angstrom, atol=tol
+        )
+    )
 
 
 def canonicalize_jacobi_6d(
@@ -890,7 +968,7 @@ def canonicalize_jacobi_6d(
     rot2_0 = _zyz_matrix(chi, th2, ph2)
     tau_0 = None if q.tau_int_deg is None else _wrap_deg_360(q.tau_int_deg)
 
-    # If internal torsion breaks Cs symmetry of the active monomer, global mirror sends tau -> -tau.
+    # If internal torsion breaks Cs symmetry, global mirror sends tau -> -tau.
     orbit: list[tuple[np.ndarray, np.ndarray, float | None]] = []
 
     # 1. Proper monomer symmetries
@@ -899,17 +977,30 @@ def canonicalize_jacobi_6d(
             orbit.append((rot1_0 @ s1, rot2_0 @ s2, tau_0))
 
     # 2. Global reflection P = diag(1, -1, 1) when both monomers are achiral
-    if monomer_a.improper_symmetry is not None and monomer_b.improper_symmetry is not None:
+    if (
+        monomer_a.improper_symmetry is not None
+        and monomer_b.improper_symmetry is not None
+    ):
         p_reflect = np.diag([1.0, -1.0, 1.0])
         m1 = monomer_a.improper_symmetry
         m2 = monomer_b.improper_symmetry
         tau_reflected = None if tau_0 is None else _wrap_deg_360(-tau_0)
         for s1 in monomer_a.proper_symmetries:
             for s2 in monomer_b.proper_symmetries:
-                orbit.append((p_reflect @ rot1_0 @ s1 @ m1, p_reflect @ rot2_0 @ s2 @ m2, tau_reflected))
+                orbit.append(
+                    (
+                        p_reflect @ rot1_0 @ s1 @ m1,
+                        p_reflect @ rot2_0 @ s2 @ m2,
+                        tau_reflected,
+                    )
+                )
 
-    # 3. Homodimer exchange A <-> B (rigidly flip dimer z -> -z via C2_x = diag(1, -1, -1))
-    if allow_monomer_exchange and internal_torsion is None and _monomers_identical(monomer_a, monomer_b):
+    # 3. Homodimer exchange A <-> B (flip z -> -z via C2_x = diag(1, -1, -1))
+    if (
+        allow_monomer_exchange
+        and internal_torsion is None
+        and _monomers_identical(monomer_a, monomer_b)
+    ):
         c2_swap = np.diag([1.0, -1.0, -1.0])
         swapped = [(c2_swap @ r2, c2_swap @ r1, t) for (r1, r2, t) in orbit]
         orbit.extend(swapped)
@@ -975,7 +1066,7 @@ def evaluate_vdw_clash(
     vdw_scale: float = 0.65,
     custom_radii: Mapping[str, float] | None = None,
 ) -> VdwClashResult:
-    """Evaluate exact interatomic clash condition ``d_ij >= vdw_scale * (r_vdw_i + r_vdw_j)``."""
+    """Evaluate clash condition ``d_ij >= vdw_scale * (r_vdw_i + r_vdw_j)``."""
     if vdw_scale <= 0.0 or not math.isfinite(vdw_scale):
         raise ValueError(f"vdw_scale must be finite and positive, got {vdw_scale!r}.")
     xa = np.asarray(coords_a, dtype=np.float64)
@@ -1032,14 +1123,21 @@ def _draw_qmc_unit_cube(
     if method == "lhs":
         engine_l = qmc.LatinHypercube(d=dim, seed=int(seed))
         return np.asarray(engine_l.random(n=n_samples), dtype=np.float64)
-    raise ValueError(f"Unsupported sampler method {method!r}; expected 'sobol', 'halton', or 'lhs'.")
+    raise ValueError(
+        f"Unsupported sampler method {method!r}; expected 'sobol', 'halton', or 'lhs'."
+    )
 
 
-def _default_f3_slice_axes(active_dofs: tuple[str, ...]) -> dict[SliceId, tuple[str, str]]:
+def _default_f3_slice_axes(
+    active_dofs: tuple[str, ...],
+) -> dict[SliceId, tuple[str, str]]:
     """Select physically informative 2D slice coordinate pairs for F3A, F3B, F3C."""
     non_r = [d for d in active_dofs if d != "R"]
     if len(non_r) < 2:
-        raise ValueError(f"At least 2 angular DOFs are required for F3A/B/C 2D slices; got {active_dofs}.")
+        raise ValueError(
+            "At least 2 angular DOFs are required for F3A/B/C 2D slices; "
+            f"got {active_dofs}."
+        )
     # F3A: radial-polar primary coupling (R, first angle)
     f3a = ("R", non_r[0])
     # F3B: angular-angular coupling (first two non-R angles)
@@ -1051,7 +1149,7 @@ def _default_f3_slice_axes(active_dofs: tuple[str, ...]) -> dict[SliceId, tuple[
 
 
 class Rigid6DDimerSampler:
-    """Deterministic stratified 4D/5D/6D dimer PES sampler and F3A/B/C slice exporter."""
+    """Deterministic stratified 4D/5D/6D dimer PES sampler & F3A/B/C exporter."""
 
     def __init__(
         self,
@@ -1117,7 +1215,9 @@ class Rigid6DDimerSampler:
             tau_int_deg=tau_val,
         )
 
-    def _dedup_signature(self, q: Jacobi6DCoord, r_tol: float, angle_tol_deg: float) -> tuple[int, ...]:
+    def _dedup_signature(
+        self, q: Jacobi6DCoord, r_tol: float, angle_tol_deg: float
+    ) -> tuple[int, ...]:
         sig: list[int] = [int(round(q.r_angstrom / max(r_tol, 1e-9)))]
         for dof in self.active_dofs:
             if dof == "R":
@@ -1137,18 +1237,22 @@ class Rigid6DDimerSampler:
         dedup_r_tol: float = 1e-3,
         dedup_angle_tol_deg: float = 1e-2,
     ) -> tuple[list[SampledDimerPoint], dict[str, Any]]:
-        """Draw deterministic radially stratified, symmetry-canonicalized, clash-free samples."""
+        """Draw radially stratified, symmetry-canonicalized, clash-free samples."""
         if n_samples <= 0:
             raise ValueError("n_samples must be positive.")
         r_min, r_max = float(r_bounds[0]), float(r_bounds[1])
         if r_min <= 0.0 or r_max <= r_min:
-            raise ValueError(f"Invalid r_bounds={r_bounds!r}; require 0 < r_min < r_max.")
+            raise ValueError(
+                f"Invalid r_bounds={r_bounds!r}; require 0 < r_min < r_max."
+            )
         if n_r_strata <= 0:
             raise ValueError("n_r_strata must be positive.")
 
         r_edges = np.linspace(r_min, r_max, n_r_strata + 1, dtype=np.float64)
         base_quota, remainder = divmod(n_samples, n_r_strata)
-        quotas = [base_quota + (1 if idx < remainder else 0) for idx in range(n_r_strata)]
+        quotas = [
+            base_quota + (1 if idx < remainder else 0) for idx in range(n_r_strata)
+        ]
 
         accepted: list[SampledDimerPoint] = []
         seen_sigs: set[tuple[int, ...]] = set()
@@ -1266,13 +1370,16 @@ class Rigid6DDimerSampler:
     ) -> tuple[list[SampledDimerPoint], dict[str, Any]]:
         """Generate a deterministic 2D active-learning slice (F3A, F3B, or F3C)."""
         if slice_id not in ("F3A", "F3B", "F3C"):
-            raise ValueError(f"slice_id must be 'F3A', 'F3B', or 'F3C'; got {slice_id!r}.")
+            raise ValueError(
+                f"slice_id must be 'F3A', 'F3B', or 'F3C'; got {slice_id!r}."
+            )
         default_axes = _default_f3_slice_axes(self.active_dofs)
         ax_x = axis_x or default_axes[slice_id][0]
         ax_y = axis_y or default_axes[slice_id][1]
         if ax_x not in self.active_dofs or ax_y not in self.active_dofs or ax_x == ax_y:
             raise ValueError(
-                f"Slice axes ({ax_x!r}, {ax_y!r}) must be two distinct active DOFs in {self.active_dofs}."
+                f"Slice axes ({ax_x!r}, {ax_y!r}) must be two distinct active DOFs "
+                f"in {self.active_dofs}."
             )
 
         def _default_grid(dof: str) -> list[float]:
@@ -1368,17 +1475,24 @@ class Rigid6DDimerSampler:
         slices: Sequence[SliceId] = ("F3A", "F3B", "F3C"),
         q_reference: Jacobi6DCoord | None = None,
         slice_axes: Mapping[SliceId, tuple[str, str]] | None = None,
-        slice_grids: Mapping[SliceId, tuple[Sequence[float], Sequence[float]]] | None = None,
+        slice_grids: Mapping[SliceId, tuple[Sequence[float], Sequence[float]]]
+        | None = None,
     ) -> dict[str, Any]:
-        """Export F3A/F3B/F3C 2D slices as provenance-rich JSON + multi-frame `.xyz` (pure LF)."""
+        """Export F3A/F3B/F3C 2D slices as JSON + multi-frame `.xyz` (pure LF)."""
         out_root = Path(output_dir)
         out_root.mkdir(parents=True, exist_ok=True)
         all_points: list[SampledDimerPoint] = []
         slice_records: dict[str, Any] = {}
 
         for sid in slices:
-            ax_pair = slice_axes[sid] if (slice_axes and sid in slice_axes) else (None, None)
-            gr_pair = slice_grids[sid] if (slice_grids and sid in slice_grids) else (None, None)
+            ax_pair = (
+                slice_axes[sid] if (slice_axes and sid in slice_axes) else (None, None)
+            )
+            gr_pair = (
+                slice_grids[sid]
+                if (slice_grids and sid in slice_grids)
+                else (None, None)
+            )
             pts, meta = self.generate_f3_2d_slice(
                 sid,
                 axis_x=ax_pair[0],
@@ -1388,7 +1502,9 @@ class Rigid6DDimerSampler:
                 q_reference=q_reference,
             )
             slice_xyz = out_root / f"{self.target_id}_{sid}.xyz"
-            write_multiframe_xyz(slice_xyz, pts, target_id=self.target_id, active_dofs=self.active_dofs)
+            write_multiframe_xyz(
+                slice_xyz, pts, target_id=self.target_id, active_dofs=self.active_dofs
+            )
             slice_json = out_root / f"{self.target_id}_{sid}.json"
             payload = build_grid_json_payload(
                 self,
@@ -1411,7 +1527,12 @@ class Rigid6DDimerSampler:
 
         combined_xyz = out_root / f"{self.target_id}_F3ABC_combined.xyz"
         combined_json = out_root / f"{self.target_id}_F3ABC_combined.json"
-        write_multiframe_xyz(combined_xyz, all_points, target_id=self.target_id, active_dofs=self.active_dofs)
+        write_multiframe_xyz(
+            combined_xyz,
+            all_points,
+            target_id=self.target_id,
+            active_dofs=self.active_dofs,
+        )
         combined_payload = build_grid_json_payload(
             self,
             all_points,
@@ -1434,8 +1555,12 @@ class Rigid6DDimerSampler:
             "slices": slice_records,
             "combined_json_path": str(combined_json),
             "combined_xyz_path": str(combined_xyz),
-            "combined_json_sha256": hashlib.sha256(combined_json.read_bytes()).hexdigest(),
-            "combined_xyz_sha256": hashlib.sha256(combined_xyz.read_bytes()).hexdigest(),
+            "combined_json_sha256": hashlib.sha256(
+                combined_json.read_bytes()
+            ).hexdigest(),
+            "combined_xyz_sha256": hashlib.sha256(
+                combined_xyz.read_bytes()
+            ).hexdigest(),
         }
 
 
@@ -1459,7 +1584,9 @@ def build_grid_json_payload(
         "target_id": sampler.target_id,
         "charge": sampler.monomer_a.charge + sampler.monomer_b.charge,
         "multiplicity": (
-            (sampler.monomer_a.multiplicity - 1) + (sampler.monomer_b.multiplicity - 1) + 1
+            (sampler.monomer_a.multiplicity - 1)
+            + (sampler.monomer_b.multiplicity - 1)
+            + 1
         ),
         "elements": list(sampler.dimer_symbols),
         "monomer_split": [sampler.monomer_a.n_atoms, sampler.monomer_b.n_atoms],
@@ -1514,7 +1641,9 @@ def write_multiframe_xyz(
         coords = pt.dimer_coords_angstrom
         lines.append(str(len(pt.symbols)))
         q_dict = pt.q.as_dict()
-        q_tokens = " ".join(f"{dof}={q_dict[dof]:.6f}" for dof in active_dofs if q_dict[dof] is not None)
+        q_tokens = " ".join(
+            f"{dof}={q_dict[dof]:.6f}" for dof in active_dofs if q_dict[dof] is not None
+        )
         slice_tok = f" slice={pt.slice_id}" if pt.slice_id else ""
         lines.append(
             f"point_id={pt.point_id} target={target_id}{slice_tok} {q_tokens} "
@@ -1523,7 +1652,9 @@ def write_multiframe_xyz(
         )
         for sym, (x, y, z) in zip(pt.symbols, coords, strict=True):
             lines.append(f"{sym:<2s} {x:15.10f} {y:15.10f} {z:15.10f}")
-    out_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8", newline="\n")
+    out_path.write_text(
+        "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8", newline="\n"
+    )
     return out_path
 
 
@@ -1546,7 +1677,9 @@ def make_ocs_monomer() -> MonomerSpec:
     return prepare_monomer_spec(
         "OCS",
         ("O", "C", "S"),
-        np.array([[0.0, 0.0, -1.1578], [0.0, 0.0, 0.0], [0.0, 0.0, 1.5601]], dtype=np.float64),
+        np.array(
+            [[0.0, 0.0, -1.1578], [0.0, 0.0, 0.0], [0.0, 0.0, 1.5601]], dtype=np.float64
+        ),
     )
 
 

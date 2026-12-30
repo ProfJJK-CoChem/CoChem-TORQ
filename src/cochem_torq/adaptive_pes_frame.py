@@ -8,8 +8,9 @@ and canonical 1D/2D polar scan grid generators.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, Sequence
+from typing import Literal
 
 import numpy as np
 
@@ -175,7 +176,9 @@ def _validate_coords_and_masses(
     coords_arr = np.asarray(coords, dtype=np.float64)
     masses_arr = np.asarray(masses, dtype=np.float64)
     if coords_arr.ndim != 2 or coords_arr.shape[1] != 3 or coords_arr.shape[0] < 1:
-        raise ValueError(f"coords must have shape (N, 3) with N >= 1, got {coords_arr.shape}")
+        raise ValueError(
+            f"coords must have shape (N, 3) with N >= 1, got {coords_arr.shape}"
+        )
     if masses_arr.ndim != 1 or masses_arr.shape[0] != coords_arr.shape[0]:
         raise ValueError(
             f"masses must have shape ({coords_arr.shape[0]},), got {masses_arr.shape}"
@@ -203,20 +206,25 @@ def compute_inertia_tensor(
     com = compute_com(coords_arr, masses_arr)
     rel = coords_arr - com
     r_sq = np.sum(rel * rel, axis=1)
-    inertia = (
-        np.sum(masses_arr * r_sq) * np.eye(3, dtype=np.float64)
-        - np.einsum("i,ia,ib->ab", masses_arr, rel, rel)
+    inertia = np.sum(masses_arr * r_sq) * np.eye(3, dtype=np.float64) - np.einsum(
+        "i,ia,ib->ab", masses_arr, rel, rel
     )
     inertia = 0.5 * (inertia + inertia.T)
     return com, inertia
 
 
-def _rank_atoms_deterministically(rel_coords: np.ndarray, masses: np.ndarray) -> list[int]:
-    """Rank atoms by (-mass, -||r_i||, index), invariant under rigid SE(3) transforms."""
+def _rank_atoms_deterministically(
+    rel_coords: np.ndarray, masses: np.ndarray
+) -> list[int]:
+    """Rank atoms by (-mass, -||r_i||, index), invariant under SE(3) transforms."""
     radii = np.linalg.norm(rel_coords, axis=1)
     order = sorted(
         range(masses.shape[0]),
-        key=lambda idx: (-round(float(masses[idx]), 6), -round(float(radii[idx]), 8), idx),
+        key=lambda idx: (
+            -round(float(masses[idx]), 6),
+            -round(float(radii[idx]), 8),
+            idx,
+        ),
     )
     return order
 
@@ -333,7 +341,9 @@ def compute_partner_frame_dihedral(
     """
     b_coords, b_masses = _validate_coords_and_masses(monomer_b_coords, monomer_b_masses)
     if not (0 <= partner_ref_atom_index < b_coords.shape[0]):
-        raise IndexError(f"partner_ref_atom_index {partner_ref_atom_index} out of range")
+        raise IndexError(
+            f"partner_ref_atom_index {partner_ref_atom_index} out of range"
+        )
 
     com_b = compute_com(b_coords, b_masses)
     b2 = com_b - frame_a.com
@@ -346,7 +356,7 @@ def compute_partner_frame_dihedral(
     if float(np.linalg.norm(np.cross(ref_axis, b2_hat))) < collinear_tol:
         ref_axis = frame_a.e_a
 
-    # Standard signed dihedral using b1 = P2 - P1 = -ref_axis, b2 = P3 - P2, b3 = P4 - P3.
+    # Signed dihedral using b1 = P2 - P1 = -ref_axis, b2 = P3 - P2, b3 = P4 - P3.
     b1 = -ref_axis
     b3 = b_coords[partner_ref_atom_index] - com_b
     n1 = np.cross(b1, b2_hat)
@@ -478,7 +488,9 @@ def place_partner_at_com_coords(
     if partner_rotation is not None:
         rot = np.asarray(partner_rotation, dtype=np.float64)
         if rot.shape != (3, 3):
-            raise ValueError(f"partner_rotation must have shape (3, 3), got {rot.shape}")
+            raise ValueError(
+                f"partner_rotation must have shape (3, 3), got {rot.shape}"
+            )
         rel_b = rel_b @ rot.T
 
     if align_partner_to_frame_a:
@@ -540,11 +552,16 @@ def generate_r_com_grid(
 ) -> np.ndarray:
     """Generate inclusive radial COM grid in Angstroms."""
     if r_min <= 0.0 or r_max < r_min or r_step <= 0.0:
-        raise ValueError(f"Invalid radial grid bounds: r_min={r_min}, r_max={r_max}, r_step={r_step}")
+        raise ValueError(
+            f"Invalid radial grid bounds: r_min={r_min}, r_max={r_max}, r_step={r_step}"
+        )
     n_intervals_exact = (r_max - r_min) / r_step
     n_intervals = int(round(n_intervals_exact))
     if abs(n_intervals_exact - n_intervals) > 1e-9:
-        raise ValueError(f"(r_max - r_min)={r_max - r_min} is not evenly divisible by r_step={r_step}")
+        raise ValueError(
+            f"(r_max - r_min)={r_max - r_min} is not evenly divisible "
+            f"by r_step={r_step}"
+        )
     return np.round(r_min + np.arange(n_intervals + 1, dtype=np.float64) * r_step, 10)
 
 
